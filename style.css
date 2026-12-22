@@ -1,0 +1,309 @@
+* {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #030712;
+    font-family: 'M PLUS Rounded 1c', sans-serif;
+    color: #f8fafc;
+}
+
+#canvas-container {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+}
+
+canvas.three-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.font-cyber {
+    font-family: 'Orbitron', 'M PLUS Rounded 1c', sans-serif;
+}
+
+/* ==========================================
+   ゲームボタン（当たり判定がズレない固定発光スタイル）
+========================================== */
+.game-btn {
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: box-shadow 0.12s ease, filter 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+    box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45), 0 0 12px rgba(56, 189, 248, 0.26);
+}
+.game-btn:hover:not(:disabled) {
+    filter: brightness(1.12);
+    box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45), 0 0 18px rgba(56, 189, 248, 0.55);
+}
+.game-btn:active:not(:disabled) {
+    filter: brightness(0.95);
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.55), 0 0 8px rgba(56, 189, 248, 0.35);
+}
+.game-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    filter: grayscale(0.5);
+}
+
+/* ルート選択ナビ専用ボタン（ホバー・押下で座標固定＆高反応） */
+.route-choice-btn {
+    cursor: pointer;
+    touch-action: manipulation;
+    transform: none !important;
+}
+.route-choice-btn:hover:not(:disabled) {
+    border-color: #ffffff;
+    box-shadow: 0 0 14px rgba(34, 211, 238, 0.7);
+}
+.route-choice-btn:active:not(:disabled) {
+    filter: brightness(1.22);
+    box-shadow: 0 0 18px rgba(250, 204, 21, 0.85);
+}
+
+/* ==========================================
+   上部社長バー＆右下3段ステータス（伸縮自在＋3段横幅統一）
+========================================== */
+#hud-players::-webkit-scrollbar {
+    height: 5px;
+}
+
+#hud-status-box {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    z-index: 110;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    width: max-content;
+    min-width: 390px;
+    max-width: 94vw;
+}
+
+.hud-status-row {
+    width: 100%;
+    min-height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 9px 16px;
+    border-width: 2px;
+    border-style: solid;
+    border-radius: 18px;
+    background-color: rgba(15, 23, 42, 0.93);
+    box-shadow: 0 8px 22px rgba(2, 6, 23, 0.65);
+}
+
+.hud-status-main {
+    font-size: 1.25rem;
+    line-height: 1.25;
+    font-weight: 900;
+    white-space: nowrap;
+}
+
+.hud-turn-pill {
+    font-size: 0.95rem;
+    line-height: 1.2;
+    font-weight: 900;
+    padding: 4px 12px;
+    white-space: nowrap;
+    margin-left: auto;
+}
+
+.hud-status-sub {
+    font-size: 1rem;
+    line-height: 1.25;
+    font-weight: 900;
+    white-space: nowrap;
+}
+
+/* 目的地名・現在地は見切れさせずにそのまま表示し、残りマス・最寄り駅を右端へ寄せる */
+#hud-goal-name,
+#hud-country-label {
+    flex: 0 0 auto;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+#hud-goal-dist,
+#hud-near-city {
+    flex: 0 0 auto;
+    margin-left: auto;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+@media (max-width: 640px) {
+    #hud-status-box {
+        min-width: 300px;
+        right: 8px;
+        bottom: 8px;
+        gap: 6px;
+    }
+    .hud-status-row {
+        min-height: 40px;
+        padding: 6px 12px;
+        gap: 8px;
+    }
+    .hud-status-main {
+        font-size: 1.05rem;
+    }
+    .hud-turn-pill,
+    .hud-status-sub {
+        font-size: 0.85rem;
+    }
+}
+
+/* ==========================================
+   カットイン演出（キャラ＆吹き出し重なり防止・背面中央サンバースト）
+========================================== */
+#cutin-card {
+    background-color: rgba(15, 23, 42, 0.96);
+    width: 100%;
+    padding-top: 2.5rem;
+}
+
+.cutin-speech-bubble::before {
+    content: "";
+    position: absolute;
+    left: -13px;
+    top: 50%;
+    transform: translateY(-50%);
+    border-style: solid;
+    border-width: 9px 13px 9px 0;
+    border-color: transparent #0f172a transparent transparent;
+}
+
+.cutin-speech-bubble::after {
+    content: "";
+    position: absolute;
+    left: -8px;
+    top: 50%;
+    transform: translateY(-50%);
+    border-style: solid;
+    border-width: 6px 10px 6px 0;
+    border-color: transparent #ffffff transparent transparent;
+}
+
+@keyframes charPopFlex {
+    0%   { transform: translateY(44px) scale(0.35) rotate(-10deg); opacity: 0; }
+    65%  { transform: translateY(-10px) scale(1.08) rotate(3deg); opacity: 1; }
+    85%  { transform: translateY(3px) scale(0.97) rotate(-1deg); opacity: 1; }
+    100% { transform: translateY(0px) scale(1) rotate(0deg); opacity: 1; }
+}
+
+.char-pop-flex,
+.char-pop-anim {
+    animation: charPopFlex 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* YKカード専用：フラスコの中の小人 浮遊アニメーション */
+#creature {
+    animation: floatInBottle 3s ease-in-out infinite;
+    transform-origin: 200px 300px;
+}
+
+@keyframes floatInBottle {
+    0%, 100% { transform: translateY(0px); }
+    50%      { transform: translateY(-10px); }
+}
+
+@keyframes sunburstRotateOnly {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+}
+
+.sunburst-spin-centered,
+#cutin-sunburst {
+    animation: sunburstRotateOnly 10s linear infinite;
+}
+
+/* ==========================================
+   全画面エフェクト・フローティング収支・サイコロ演出
+========================================== */
+#screen-flash {
+    position: fixed;
+    inset: 0;
+    z-index: 420;
+    pointer-events: none;
+    background: #ffffff;
+    opacity: 0;
+    transition: opacity 0.25s ease-out;
+}
+
+#speed-lines {
+    position: fixed;
+    inset: 0;
+    z-index: 390;
+    pointer-events: none;
+    opacity: 0;
+    background: repeating-conic-gradient(
+        from 0deg at 50% 50%,
+        rgba(56, 189, 248, 0.38) 0deg 2deg,
+        transparent 2deg 9deg
+    );
+    transition: opacity 0.2s ease;
+}
+#speed-lines.danger {
+    background: repeating-conic-gradient(
+        from 0deg at 50% 50%,
+        rgba(244, 63, 94, 0.42) 0deg 2.5deg,
+        transparent 2.5deg 9deg
+    );
+}
+#speed-lines.active {
+    opacity: 1;
+    animation: spinFast 0.45s linear infinite;
+}
+
+@keyframes spinFast {
+    from { transform: scale(1.6) rotate(0deg); }
+    to   { transform: scale(1.6) rotate(360deg); }
+}
+
+@keyframes floatUpFade {
+    0%   { transform: translate(-50%, 10px) scale(0.8); opacity: 0; }
+    20%  { transform: translate(-50%, -18px) scale(1.15); opacity: 1; }
+    80%  { transform: translate(-50%, -44px) scale(1.0); opacity: 1; }
+    100% { transform: translate(-50%, -68px) scale(0.95); opacity: 0; }
+}
+.float-money-anim {
+    animation: floatUpFade 1.5s ease-out forwards;
+}
+
+@keyframes diceBounce {
+    0%, 100% { transform: scale(1) rotate(-6deg); }
+    50%      { transform: scale(1.14) rotate(6deg); }
+}
+.dice-bounce {
+    animation: diceBounce 0.2s ease-in-out infinite;
+}
+
+/* ==========================================
+   カスタムスクロールバー
+========================================== */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+::-webkit-scrollbar-track {
+    background: rgba(15, 23, 42, 0.7);
+    border-radius: 99px;
+}
+::-webkit-scrollbar-thumb {
+    background: rgba(56, 189, 248, 0.5);
+    border-radius: 99px;
+}

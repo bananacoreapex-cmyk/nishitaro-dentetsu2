@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>西太郎電鉄2 - SF日本48駅＋アジア6カ国 3D電鉄</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js r128 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Firebase Compat SDK (App / Auth / Realtime Database) -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@700;900&family=Mochiy+Pop+One&family=Orbitron:wght@700;900&display=swap" rel="stylesheet">
+    <!-- 外部スタイルシート（キャッシュ回避パラメータ付き） -->
+    <link rel="stylesheet" href="style.css?v=7">
+</head>
+<body>
+    <!-- 3Dキャンバス -->
+    <div id="canvas-container"></div>
+
+    <!-- 全画面エフェクト -->
+    <div id="screen-flash"></div>
+    <div id="speed-lines"></div>
+
+    <!-- ==========================================
+         スタート画面（タイトル＆設定）
+    ========================================== -->
+    <div id="start-screen" class="fixed inset-0 z-[300] flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
+        <div class="w-full max-w-4xl my-auto bg-slate-900/95 border-2 border-cyan-400/70 rounded-3xl shadow-[0_0_50px_rgba(34,211,238,0.3)] p-4 sm:p-6">
+            <!-- タイトルロゴ -->
+            <div class="text-center mb-4">
+                <div class="inline-block px-3 py-1 rounded-full bg-cyan-500/20 border border-cyan-400/50 text-cyan-300 text-xs font-bold tracking-widest mb-1">
+                    SF CYBER RAILWAYS ・ 整数グリッド格子路線 ・ 日本48駅＋アジア37駅＋8大国際空港
+                </div>
+                <h1 class="text-3xl sm:text-5xl font-black tracking-tight bg-gradient-to-r from-amber-300 via-cyan-300 to-fuchsia-400 bg-clip-text text-transparent drop-shadow-[0_3px_12px_rgba(34,211,238,0.45)]">
+                    西太郎電鉄2
+                </h1>
+                <p class="text-xs sm:text-sm text-slate-300 mt-1">
+                    最大6名プレイ＆CPU対戦・オンライン対戦・1〜10サイコロ・SFアンビエントBGM搭載
+                </p>
+            </div>
+
+            <!-- プレイ年数 ＆ 人数プリセット -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+                <!-- 年数選択 -->
+                <div class="bg-slate-800/80 border border-slate-700 rounded-2xl p-3">
+                    <div class="text-xs font-bold text-amber-300 mb-2 flex items-center justify-between">
+                        <span>📅 プレイ年数</span>
+                        <span id="selected-years-label" class="text-cyan-300">3年決戦</span>
+                    </div>
+                    <div class="grid grid-cols-4 gap-2" id="year-buttons">
+                        <button type="button" data-years="3" class="year-btn game-btn py-2 rounded-xl text-xs sm:text-sm font-black bg-cyan-500 text-slate-950">3年</button>
+                        <button type="button" data-years="10" class="year-btn game-btn py-2 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">10年</button>
+                        <button type="button" data-years="15" class="year-btn game-btn py-2 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">15年</button>
+                        <button type="button" data-years="20" class="year-btn game-btn py-2 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">20年</button>
+                    </div>
+                </div>
+
+                <!-- 参加人数＆プリセット -->
+                <div class="bg-slate-800/80 border border-slate-700 rounded-2xl p-3">
+                    <div class="text-xs font-bold text-cyan-300 mb-2 flex items-center justify-between">
+                        <span>👥 参加人数（最大6名）</span>
+                        <div class="flex gap-1">
+                            <button type="button" id="preset-solo" class="px-2 py-0.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] text-white">1人+CPU</button>
+                            <button type="button" id="preset-human" class="px-2 py-0.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] text-white">全員人間</button>
+                            <button type="button" id="preset-cpu" class="px-2 py-0.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] text-white">全員CPU</button>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-6 gap-1.5" id="player-count-buttons">
+                        <button type="button" data-count="1" class="count-btn game-btn py-1.5 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">1人</button>
+                        <button type="button" data-count="2" class="count-btn game-btn py-1.5 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">2人</button>
+                        <button type="button" data-count="3" class="count-btn game-btn py-1.5 rounded-xl text-xs sm:text-sm font-black bg-cyan-500 text-slate-950">3人</button>
+                        <button type="button" data-count="4" class="count-btn game-btn py-1.5 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">4人</button>
+                        <button type="button" data-count="5" class="count-btn game-btn py-1.5 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">5人</button>
+                        <button type="button" data-count="6" class="count-btn game-btn py-1.5 rounded-xl text-xs sm:text-sm font-black bg-slate-700 text-slate-200">6人</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- プレイヤー設定スロット -->
+            <div class="mb-4">
+                <div class="text-xs font-bold text-slate-300 mb-2 flex items-center justify-between">
+                    <span>🏎️ 社長エントリー設定（名前・人間/CPU・強さ・視認性6色カート）</span>
+                    <span class="text-[11px] text-slate-400">※色がかぶると自動で入れ替わります</span>
+                </div>
+                <div id="player-slots-container" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[32vh] overflow-y-auto pr-1">
+                    <!-- ui.jsで動的生成 -->
+                </div>
+            </div>
+
+            <!-- スタート / 続きからボタン（ローカル対戦） -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-2.5">
+                <button type="button" id="btn-start-new" class="game-btn w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-blue-600 text-slate-950 font-black text-base sm:text-lg flex items-center justify-center gap-2">
+                    <span>🚀</span><span>はじめからスタート</span>
+                </button>
+                <button type="button" id="btn-start-continue" class="game-btn w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black text-base sm:text-lg flex flex-col items-center justify-center leading-tight">
+                    <span class="flex items-center gap-1.5"><span>💾</span><span>続きから遊ぶ</span></span>
+                    <span id="save-info-text" class="text-[11px] font-bold text-slate-900/90 mt-0.5">セーブデータなし</span>
+                </button>
+            </div>
+
+            <!-- オンライン対戦 ＆ 全イベント確認ボタン -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button type="button" id="btn-open-online-modal" class="game-btn w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-500 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(16,185,129,0.4)]">
+                    <span>🌐</span><span>オンライン対戦（友人限定ルーム）</span>
+                </button>
+                <button type="button" id="btn-open-demo-modal" class="game-btn w-full py-2.5 px-4 rounded-2xl bg-fuchsia-900/75 hover:bg-fuchsia-800/85 border border-fuchsia-400/70 text-fuchsia-100 font-black text-xs sm:text-sm flex items-center justify-center gap-2">
+                    <span>⚡</span><span>全イベント</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         オンライン対戦ロビーモーダル（ルーム作成 / 参加 / 待機室）
+    ========================================== -->
+    <div id="online-lobby-modal" class="hidden fixed inset-0 z-[345] flex items-center justify-center p-3 bg-slate-950/85 backdrop-blur-md">
+        <div class="w-full max-w-2xl bg-slate-900 border-2 border-emerald-400 rounded-3xl p-4 sm:p-6 shadow-[0_0_50px_rgba(16,185,129,0.35)] max-h-[90vh] flex flex-col gap-3">
+            <div class="flex items-center justify-between border-b border-slate-700/80 pb-2">
+                <div>
+                    <div class="text-[11px] font-bold text-emerald-300 tracking-widest">ONLINE MULTIPLAYER ・ PRIVATE ROOM</div>
+                    <h3 class="text-lg sm:text-2xl font-black text-white">🌐 オンライン対戦ロビー</h3>
+                </div>
+                <button type="button" id="btn-online-modal-close" class="game-btn px-3.5 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-black text-white">
+                    閉じる
+                </button>
+            </div>
+
+            <div id="online-status-msg" class="text-xs font-bold text-center text-cyan-300 min-h-[1.25rem]">
+                ルームを作成するか、友人から受け取ったルームコードを入力してください。
+            </div>
+
+            <!-- 入室前画面（ルーム作成 / コード参加） -->
+            <div id="online-entry-pane" class="space-y-4 overflow-y-auto pr-1">
+                <div class="bg-slate-800/80 border border-slate-700 rounded-2xl p-3.5 space-y-2">
+                    <label for="online-player-name" class="block text-xs font-black text-amber-300">👤 あなたの社長名（入室後も変更可）</label>
+                    <input type="text" id="online-player-name" maxlength="12" placeholder="社長名を入力" class="w-full bg-slate-950 border border-slate-600 focus:border-emerald-400 rounded-xl px-3 py-2 text-sm font-bold text-white outline-none">
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <!-- 新規ルーム作成 -->
+                    <div class="bg-slate-800/80 border border-emerald-500/40 rounded-2xl p-4 flex flex-col justify-between gap-3">
+                        <div>
+                            <div class="text-sm font-black text-emerald-300 mb-1">🏠 新しくルームを作る</div>
+                            <p class="text-xs text-slate-300 leading-relaxed">
+                                ホストとして専用ルームを作成します。発行された招待URLまたは6桁コードを友人に送ってください。
+                            </p>
+                        </div>
+                        <button type="button" id="btn-online-create-room" class="game-btn w-full py-3 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 font-black text-sm">
+                            ＋ ルームを作成する
+                        </button>
+                    </div>
+
+                    <!-- コード入力して参加 -->
+                    <div class="bg-slate-800/80 border border-cyan-500/40 rounded-2xl p-4 flex flex-col justify-between gap-3">
+                        <div>
+                            <div class="text-sm font-black text-cyan-300 mb-1">🔑 ルームコードで参加</div>
+                            <p class="text-xs text-slate-300 mb-2">
+                                友人から共有された6桁のルームコードを入力して入室します。
+                            </p>
+                            <input type="text" id="online-join-code-input" maxlength="8" placeholder="例: AB12CD" class="w-full bg-slate-950 border border-slate-600 focus:border-cyan-400 rounded-xl px-3 py-2 text-center font-cyber text-lg font-black tracking-widest text-amber-300 uppercase outline-none">
+                        </div>
+                        <button type="button" id="btn-online-join-room" class="game-btn w-full py-3 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950 font-black text-sm">
+                            🚪 ルームに入室する
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 入室後画面（待機ロビー） -->
+            <div id="online-room-pane" class="hidden flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto pr-1">
+                <!-- ルームコード＆招待コピー -->
+                <div class="bg-slate-950/85 border border-emerald-400/60 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <div class="text-[10px] font-bold text-slate-400">ROOM CODE</div>
+                        <div id="online-room-code-display" class="text-2xl font-cyber font-black tracking-widest text-amber-300">------</div>
+                        <div id="online-role-badge" class="text-[11px] font-bold text-emerald-300"></div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" id="btn-online-copy-invite" class="game-btn px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs">
+                            📋 招待URLをコピー
+                        </button>
+                        <button type="button" id="btn-online-leave-room" class="game-btn px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 font-black text-xs">
+                            退出
+                        </button>
+                    </div>
+                </div>
+
+                <!-- ルール設定（ホスト操作） -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div class="bg-slate-800/80 border border-slate-700 rounded-2xl p-2.5">
+                        <div class="text-[11px] font-bold text-amber-300 mb-1.5">📅 プレイ年数</div>
+                        <div class="grid grid-cols-4 gap-1.5">
+                            <button type="button" data-years="3" class="online-year-btn game-btn py-1.5 rounded-xl text-xs font-black bg-cyan-400 text-slate-950">3年</button>
+                            <button type="button" data-years="10" class="online-year-btn game-btn py-1.5 rounded-xl text-xs font-black bg-slate-700 text-slate-200">10年</button>
+                            <button type="button" data-years="15" class="online-year-btn game-btn py-1.5 rounded-xl text-xs font-black bg-slate-700 text-slate-200">15年</button>
+                            <button type="button" data-years="20" class="online-year-btn game-btn py-1.5 rounded-xl text-xs font-black bg-slate-700 text-slate-200">20年</button>
+                        </div>
+                    </div>
+                    <div class="bg-slate-800/80 border border-slate-700 rounded-2xl p-2.5">
+                        <div class="text-[11px] font-bold text-cyan-300 mb-1.5">👥 参加人数（空き枠はCPU補充）</div>
+                        <div class="grid grid-cols-5 gap-1.5">
+                            <button type="button" data-count="2" class="online-count-btn game-btn py-1.5 rounded-xl text-xs font-black bg-slate-700 text-slate-200">2人</button>
+                            <button type="button" data-count="3" class="online-count-btn game-btn py-1.5 rounded-xl text-xs font-black bg-cyan-400 text-slate-950">3人</button>
+                            <button type="button" data-count="4" class="online-count-btn game-btn py-1.5 rounded-xl text-xs font-black bg-slate-700 text-slate-200">4人</button>
+                            <button type="button" data-count="5" class="online-count-btn game-btn py-1.5 rounded-xl text-xs font-black bg-slate-700 text-slate-200">5人</button>
+                            <button type="button" data-count="6" class="online-count-btn game-btn py-1.5 rounded-xl text-xs font-black bg-slate-700 text-slate-200">6人</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 参加メンバー一覧 -->
+                <div id="online-slots-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <!-- online.jsで描画 -->
+                </div>
+
+                <!-- 対局開始ボタン（ホストのみ表示） -->
+                <button type="button" id="btn-online-start-game" class="game-btn w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500 text-slate-950 font-black text-base sm:text-lg flex items-center justify-center gap-2">
+                    <span>🚀</span><span>このメンバーで対局開始！</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         全イベント演出テストモーダル（スタート画面から起動）
+    ========================================== -->
+    <div id="demo-modal" class="hidden fixed inset-0 z-[340] flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-md">
+        <div class="w-full max-w-2xl bg-slate-900 border-2 border-fuchsia-400 rounded-3xl p-4 sm:p-5 shadow-[0_0_45px_rgba(232,121,249,0.35)] max-h-[86vh] flex flex-col">
+            <div class="flex items-center justify-between mb-2">
+                <div>
+                    <div class="text-[11px] font-bold text-fuchsia-300 tracking-widest">EVENT GALLERY ・ TEST MODE</div>
+                    <h3 class="text-lg sm:text-xl font-black text-white">⚡ 全イベント</h3>
+                </div>
+                <button type="button" id="btn-demo-modal-close" class="game-btn px-3.5 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-black text-white">
+                    閉じる
+                </button>
+            </div>
+            <p class="text-xs text-slate-300 mb-3">現在エントリー設定に入力されている社長名・カート色で、すべてのイベント演出と効果音を確認できます。</p>
+            <div id="demo-modal-body" class="flex-1 overflow-y-auto space-y-3 pr-1">
+                <!-- demo.jsで自動生成 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         ゲーム内HUD（プレイ中表示）
+    ========================================== -->
+    <div id="game-hud" class="hidden fixed inset-0 z-[105] pointer-events-none">
+        <!-- 上部バー：1段目に社長ステータス横1列／2段目右上にカメラ・音量・タイトル -->
+        <div class="p-2 sm:p-3 flex flex-col items-stretch gap-1.5">
+            <!-- 社長ステータス一覧（横1列） -->
+            <div id="hud-players" class="pointer-events-auto w-full flex flex-nowrap items-stretch gap-2 overflow-x-auto py-1 px-1">
+                <!-- ui.jsで描画 -->
+            </div>
+
+            <!-- カメラ・ズーム・BGM/SE・タイトル -->
+            <div class="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 w-full">
+                <button type="button" id="btn-camera-mode" class="game-btn px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-cyan-400/60 text-cyan-200 text-xs font-bold">
+                    🎥 追跡カメラ
+                </button>
+                <button type="button" id="btn-zoom-out" class="game-btn px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-600 text-slate-100 text-xs font-bold" title="カメラを引く">
+                    🔍－
+                </button>
+                <button type="button" id="btn-zoom-in" class="game-btn px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-600 text-slate-100 text-xs font-bold" title="カメラを寄せる">
+                    🔍＋
+                </button>
+                <button type="button" id="btn-bgm-toggle" class="game-btn px-2.5 py-1.5 rounded-xl bg-indigo-900/90 border border-indigo-400/60 text-indigo-100 text-xs font-bold">
+                    🎵 BGM ON
+                </button>
+                <button type="button" id="btn-se-toggle" class="game-btn px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-600 text-slate-100 text-xs font-bold">
+                    🔊 SE ON
+                </button>
+                <button type="button" id="btn-to-title" class="game-btn px-2.5 py-1.5 rounded-xl bg-slate-800/95 border border-slate-500 text-slate-200 text-xs font-bold">
+                    🏠 タイトル
+                </button>
+            </div>
+        </div>
+
+        <!-- 左下：2Dミニマップ＆マス目凡例 -->
+        <div class="pointer-events-auto fixed left-2 bottom-2 sm:left-3 sm:bottom-3 hidden sm:flex flex-col gap-1.5 bg-slate-900/90 border border-cyan-400/50 rounded-2xl p-2 shadow-xl backdrop-blur">
+            <div class="flex items-center justify-between text-[10px] font-bold text-cyan-300 px-1">
+                <span>🗺️ 全7カ国 85都市</span>
+                <span class="text-slate-400">クリックで俯瞰</span>
+            </div>
+            <canvas id="minimap-canvas" width="210" height="135" class="rounded-xl bg-slate-950 border border-slate-700 cursor-pointer"></canvas>
+            <div class="grid grid-cols-3 gap-x-2 gap-y-0.5 text-[10px] text-slate-200 px-0.5">
+                <span class="flex items-center gap-1"><i class="w-2.5 h-2.5 rounded-full bg-blue-700 border border-white inline-block"></i>プラス</span>
+                <span class="flex items-center gap-1"><i class="w-2.5 h-2.5 rounded-full bg-slate-950 border border-white inline-block"></i>マイナス</span>
+                <span class="flex items-center gap-1"><i class="w-2.5 h-2.5 rounded-full bg-slate-50 border border-sky-400 inline-block"></i>カード</span>
+                <span class="flex items-center gap-1"><i class="w-2.5 h-2.5 rounded-full bg-orange-600 border border-white inline-block"></i>イベント</span>
+                <span class="flex items-center gap-1"><i class="w-2.5 h-2.5 rounded-full bg-yellow-400 border border-yellow-200 inline-block"></i>物件駅</span>
+                <span class="flex items-center gap-1"><i class="w-2.5 h-2.5 rounded-full bg-fuchsia-400 border border-white inline-block"></i>国際空港</span>
+            </div>
+        </div>
+
+        <!-- 右下：年月・現在地・目的地（伸縮自在＋3段横幅統一） -->
+        <div id="hud-status-box" class="pointer-events-auto">
+            <div class="hud-status-row border-cyan-400/75 backdrop-blur">
+                <span id="hud-date" class="hud-status-main text-amber-300">1/3年目 4月</span>
+                <span id="hud-turn-badge" class="hud-turn-pill rounded-full bg-cyan-500/20 text-cyan-200">手番: -</span>
+            </div>
+            <div id="hud-location-bar" class="hud-status-row backdrop-blur transition-colors duration-300" style="border-color: #f9a8d4;">
+                <span class="hud-status-sub text-slate-300">📍 現在地:</span>
+                <span id="hud-country-label" class="hud-status-main text-pink-300">🇯🇵 日本</span>
+                <span id="hud-near-city" class="hud-status-sub text-slate-100 text-right">東京駅</span>
+            </div>
+            <div class="hud-status-row border-amber-400/80 backdrop-blur">
+                <span class="hud-status-sub text-amber-300">🎯 目的地:</span>
+                <span id="hud-goal-name" class="hud-status-main text-white">札幌</span>
+                <span id="hud-goal-dist" class="hud-status-sub text-cyan-300">残り --マス</span>
+            </div>
+        </div>
+
+        <!-- 下部中央：操作パネル / ルート選択パネル -->
+        <div class="pointer-events-auto fixed bottom-3 left-1/2 -translate-x-1/2 z-[115] w-[94vw] max-w-2xl flex flex-col items-center gap-2">
+            <!-- トーストメッセージ -->
+            <div id="toast-box" class="hidden w-full max-w-xl px-6 py-3.5 sm:px-8 sm:py-4 rounded-3xl bg-slate-900/95 border-[3px] border-cyan-400 text-white font-black text-base sm:text-xl tracking-wide leading-snug text-center shadow-[0_0_35px_rgba(34,211,238,0.55)]"></div>
+
+            <!-- ルート選択パネル（サイコロ後） -->
+            <div id="route-choice-panel" class="hidden w-full bg-slate-900/95 border-2 border-amber-400 rounded-2xl p-3 shadow-2xl backdrop-blur">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-xs sm:text-sm font-black text-amber-300" id="route-choice-title">🚦 進むマスを選んでください（3Dリング直接クリックもOK）</span>
+                    <span class="text-xs font-bold text-cyan-300" id="route-steps-label">残り -- マス</span>
+                </div>
+                <div id="route-choice-buttons" class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto py-1.5 px-1">
+                    <!-- ui.jsで描画 -->
+                </div>
+            </div>
+
+            <!-- メインアクションボタン -->
+            <div id="action-bar" class="flex flex-wrap items-center justify-center gap-2 bg-slate-900/90 border border-cyan-400/50 rounded-3xl px-3 py-2 shadow-2xl backdrop-blur">
+                <button type="button" id="btn-roll-dice" class="game-btn px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500 text-slate-950 font-black text-sm sm:text-base flex items-center gap-2">
+                    <span>🎲</span><span>サイコロを振る (1〜10)</span>
+                </button>
+                <button type="button" id="btn-open-cards" class="game-btn px-4 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-black text-xs sm:text-sm flex items-center gap-1.5">
+                    <span>🎴</span><span>カード (<span id="card-count-badge">0</span>)</span>
+                </button>
+                <button type="button" id="btn-open-flight" class="hidden game-btn px-4 py-2.5 rounded-2xl bg-gradient-to-r from-fuchsia-500 to-purple-600 text-white font-black text-xs sm:text-sm flex items-center gap-1.5">
+                    <span>✈️</span><span>国際線フライト</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- サイコロ回転表示 -->
+    <div id="dice-overlay" class="hidden fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[180] pointer-events-none flex flex-col items-center">
+        <div id="dice-box" class="dice-bounce px-7 py-4 rounded-3xl bg-slate-900/95 border-4 border-amber-400 shadow-[0_0_40px_rgba(251,191,36,0.7)] text-center">
+            <div class="text-xs font-bold text-cyan-300 tracking-widest" id="dice-sub-label">DICE ROLL (1〜10)</div>
+            <div class="text-5xl sm:text-6xl font-black text-amber-300 font-cyber my-1" id="dice-value">10</div>
+            <div class="text-xs font-bold text-slate-200" id="dice-detail">合計 10 マス！</div>
+        </div>
+    </div>
+
+    <!-- フローティング収支表示 -->
+    <div id="floating-money-container" class="fixed top-1/2 left-1/2 z-[185] pointer-events-none"></div>
+
+    <!-- ==========================================
+         イベントカットイン（左：キャラ／右：吹き出しの横並びで重なりゼロ）
+    ========================================== -->
+    <div id="cutin-overlay" class="hidden fixed inset-0 z-[410] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
+        <div class="relative w-full max-w-lg flex flex-col items-center">
+            <!-- 回転サンバースト（背面中央固定） -->
+            <div id="cutin-sunburst" class="sunburst-spin-centered absolute pointer-events-none opacity-65 z-0" style="left: 50%; top: 58%; width: 340px; height: 340px; margin-left: -170px; margin-top: -170px; border-radius: 9999px;"></div>
+
+            <!-- 上部ヘッダー：左にキャラ、右に吹き出し -->
+            <div id="cutin-header" class="relative z-20 w-full flex items-end justify-center gap-3 sm:gap-4 px-3 -mb-5 pointer-events-none">
+                <div id="cutin-char-wrap" class="w-28 h-28 sm:w-40 sm:h-40 shrink-0 flex items-end justify-center">
+                    <!-- SVG/画像挿入 -->
+                </div>
+                <div class="relative flex-1 max-w-[275px] mb-7">
+                    <div id="cutin-speech" style="font-family: 'Mochiy Pop One', 'M PLUS Rounded 1c', sans-serif;" class="cutin-speech-bubble relative bg-white text-slate-950 font-normal text-xs sm:text-base leading-snug tracking-wide px-4 py-3 rounded-2xl border-[3px] border-slate-900 shadow-xl text-left break-words">
+                        やったぜー！！
+                    </div>
+                </div>
+            </div>
+
+            <!-- カットイン本体カード -->
+            <div id="cutin-card" class="relative z-10 w-full pt-10 pb-5 px-5 rounded-3xl border-4 border-amber-400 shadow-[0_0_50px_rgba(251,191,36,0.55)] text-center">
+                <div id="cutin-badge" class="inline-block px-3 py-0.5 rounded-full bg-amber-400 text-slate-950 font-cyber font-black text-[11px] tracking-widest mb-1.5">
+                    SPECIAL EVENT
+                </div>
+                <h2 id="cutin-title" class="text-2xl sm:text-3xl font-black text-amber-300 drop-shadow mb-1">イベント発生！</h2>
+                <p id="cutin-desc" class="text-sm sm:text-base font-bold text-slate-100 mb-4">詳細メッセージ</p>
+                <button type="button" id="btn-cutin-close" class="game-btn px-8 py-2 rounded-2xl bg-amber-400 text-slate-950 font-black text-sm">
+                    OK！
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         物件購入モーダル
+    ========================================== -->
+    <div id="property-modal" class="hidden fixed inset-0 z-[170] flex items-center justify-center p-3 bg-slate-950/75 backdrop-blur-sm">
+        <div class="w-full max-w-lg bg-slate-900 border-2 border-amber-400 rounded-3xl p-4 sm:p-5 shadow-2xl max-h-[88vh] flex flex-col">
+            <div class="flex items-center justify-between mb-2">
+                <div>
+                    <div class="text-xs font-bold text-amber-300" id="prop-country-label">🇯🇵 日本</div>
+                    <h3 class="text-xl sm:text-2xl font-black text-white" id="prop-city-title">東京 物件ショップ</h3>
+                </div>
+                <div class="text-right">
+                    <div class="text-[11px] text-slate-400">所持金</div>
+                    <div class="text-base sm:text-lg font-black text-emerald-300" id="prop-player-money">1億円</div>
+                </div>
+            </div>
+            <div id="prop-monopoly-banner" class="hidden mb-2 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400 text-amber-200 text-xs font-black text-center">
+                👑 独占ボーナス中！ この都市の全物件収益が2倍！
+            </div>
+            <div id="prop-list" class="flex-1 overflow-y-auto space-y-2 pr-1 mb-3">
+                <!-- ui.jsで生成 -->
+            </div>
+            <button type="button" id="btn-prop-close" class="game-btn w-full py-2.5 rounded-2xl bg-slate-700 hover:bg-slate-600 text-white font-black text-sm">
+                買い物を終えてターン終了
+            </button>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         カード選択モーダル
+    ========================================== -->
+    <div id="card-modal" class="hidden fixed inset-0 z-[170] flex items-center justify-center p-3 bg-slate-950/75 backdrop-blur-sm">
+        <div class="w-full max-w-md bg-slate-900 border-2 border-cyan-400 rounded-3xl p-4 sm:p-5 shadow-2xl max-h-[85vh] flex flex-col">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-lg sm:text-xl font-black text-cyan-300">🎴 所持カード一覧（最大8枚）</h3>
+                <button type="button" id="btn-card-close" class="px-3 py-1 rounded-xl bg-slate-700 text-xs font-bold text-white">閉じる</button>
+            </div>
+            <div id="card-list" class="flex-1 overflow-y-auto space-y-2 pr-1">
+                <!-- game.jsで生成 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         カード対象プレイヤー選択モーダル
+    ========================================== -->
+    <div id="target-modal" class="hidden fixed inset-0 z-[175] flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-sm">
+        <div class="w-full max-w-md bg-slate-900 border-2 border-rose-400 rounded-3xl p-4 sm:p-5 shadow-2xl max-h-[85vh] flex flex-col">
+            <div class="flex items-center justify-between mb-2">
+                <div>
+                    <div class="text-xs font-bold text-rose-300">TARGET SELECT</div>
+                    <h3 class="text-lg sm:text-xl font-black text-white" id="target-modal-title">🎯 対象プレイヤーを選択</h3>
+                </div>
+                <button type="button" id="btn-target-cancel" class="px-3 py-1 rounded-xl bg-slate-700 text-xs font-bold text-white">キャンセル</button>
+            </div>
+            <p class="text-xs text-slate-300 mb-3" id="target-modal-desc">カードを使う相手を選んでください。</p>
+            <div id="target-list" class="flex-1 overflow-y-auto space-y-2 pr-1">
+                <!-- ui.jsで生成 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         国際線フライトモーダル
+    ========================================== -->
+    <div id="flight-modal" class="hidden fixed inset-0 z-[170] flex items-center justify-center p-3 bg-slate-950/75 backdrop-blur-sm">
+        <div class="w-full max-w-md bg-slate-900 border-2 border-fuchsia-400 rounded-3xl p-4 sm:p-5 shadow-2xl max-h-[85vh] flex flex-col">
+            <div class="flex items-center justify-between mb-2">
+                <div>
+                    <div class="text-xs font-bold text-fuchsia-300">SF INTERNATIONAL AIRWAYS</div>
+                    <h3 class="text-lg sm:text-xl font-black text-white" id="flight-origin-title">✈️ 羽田国際空港</h3>
+                </div>
+                <button type="button" id="btn-flight-close" class="px-3 py-1 rounded-xl bg-slate-700 text-xs font-bold text-white">閉じる</button>
+            </div>
+            <p class="text-xs text-slate-300 mb-3">運賃を支払うと、サイコロを振らずに他国の国際空港へ直接フライトできます！</p>
+            <div id="flight-list" class="flex-1 overflow-y-auto space-y-2 pr-1">
+                <!-- game.jsで生成 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         決算発表 / 最終総合優勝モーダル
+    ========================================== -->
+    <div id="settlement-modal" class="hidden fixed inset-0 z-[400] flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-md">
+        <div class="relative w-full max-w-lg mt-16 bg-slate-900 border-4 border-amber-400 rounded-3xl p-5 shadow-[0_0_50px_rgba(251,191,36,0.45)]">
+            <div id="settlement-char-wrap" class="absolute left-1/2 -top-28 -translate-x-1/2 w-36 h-36 pointer-events-none"></div>
+            <div class="pt-8 text-center mb-3">
+                <div class="text-xs font-bold text-cyan-300 tracking-widest" id="settlement-subtitle">ANNUAL REPORT</div>
+                <h2 class="text-2xl sm:text-3xl font-black text-amber-300" id="settlement-title">📊 1年目 決算発表!!</h2>
+            </div>
+            <div id="settlement-body" class="space-y-2 max-h-[45vh] overflow-y-auto pr-1 mb-4">
+                <!-- ui.jsで生成 -->
+            </div>
+            <button type="button" id="btn-settlement-close" class="game-btn w-full py-3 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black text-base">
+                次の年度へ進む！
+            </button>
+        </div>
+    </div>
+
+    <!-- ゲーム用スクリプト（読み込み順を維持） -->
+    <script src="firebase-config.js"></script>
+    <script src="data.js"></script>
+    <script src="audio.js"></script>
+    <script src="world3d.js"></script>
+    <script src="ui.js"></script>
+    <script src="demo.js"></script>
+    <script src="online.js"></script>
+    <script src="game.js"></script>
+</body>
+</html>
