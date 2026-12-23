@@ -1109,18 +1109,23 @@ async function triggerBonbyMischief(player, sessionId) {
         sfx.click();
         await showDialogueCutin(`bonbyTalk${pick - 4}`, { char: charName, player: player.name }, { theme: isKing ? 'purple' : 'speed', charType, autoCloseMs: getCutinAutoCloseMs(player, 1400) });
     } else {
-        const leader = [...gameState.players].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
-        if (leader && leader.index !== player.index && leader.cards.length > 0 && player.cards.length < 8) {
+        // 自分以外かつカードを1枚以上所持しているプレイヤーを総資産順に抽出
+        const candidates = gameState.players
+            .filter(p => p.index !== player.index && Array.isArray(p.cards) && p.cards.length > 0)
+            .sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index));
+        const target = candidates[0];
+
+        if (target && player.cards.length < 8) {
             const stolenNames = [];
             for (let k = 0; k < power; k++) {
-                if (leader.cards.length === 0 || player.cards.length >= 8) break;
-                const rIdx = Math.floor(_rand() * leader.cards.length);
-                const cid = leader.cards.splice(rIdx, 1)[0];
+                if (target.cards.length === 0 || player.cards.length >= 8) break;
+                const rIdx = Math.floor(_rand() * target.cards.length);
+                const cid = target.cards.splice(rIdx, 1)[0];
                 player.cards.push(cid);
                 stolenNames.push(CARD_DEFS[cid] ? CARD_DEFS[cid].name : cid);
             }
             updateHUD(); sfx.fanfare(); triggerFlash(); spawnConfettiBurst(player.pos, 55);
-            await showDialogueCutin('bonbyCardSteal', { char: charName, target: leader.name, card: stolenNames.join('・'), player: player.name }, { theme: 'gold', charType, autoCloseMs: autoMs });
+            await showDialogueCutin('bonbyCardSteal', { char: charName, target: target.name, card: stolenNames.join('・'), player: player.name }, { theme: 'gold', charType, autoCloseMs: autoMs });
         } else {
             sfx.bad();
             await showDialogueCutin('bonbyCardStealFail', { char: charName, player: player.name }, { theme: isKing ? 'purple' : 'speed', charType, autoCloseMs: autoMs });
