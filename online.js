@@ -37,24 +37,24 @@ function gameRandInt(maxExclusive) {
 
 const onlineState = {
     initialized: false,
-    active: false,             // オンライン対戦プレイ中か
-    inLobby: false,            // 待機ロビー表示中か
-    uid: null,                 // Firebase Auth 匿名UID
-    roomId: null,              // 6桁ルームコード
-    mySlotIndex: -1,           // 自分が着席しているスロット (0〜5)
-    isHost: false,             // ルームホスト権限を持つか
+    active: false,                // オンライン対戦プレイ中か
+    inLobby: false,               // 待機ロビー表示中か
+    uid: null,                    // Firebase Auth 匿名UID
+    roomId: null,                 // 6桁ルームコード
+    mySlotIndex: -1,              // 自分が着席しているスロット (0〜5)
+    isHost: false,                // ルームホスト権限を持つか
     roomMeta: null,
     slots: {},
     presence: {},
     lastActionKey: '',
     appliedKeys: new Set(),
+    executedStamps: new Set(),    // すでに実行済みのターン識別子（過去ターンの重複実行防止）
     actionQueue: Promise.resolve(),
-    turnBusy: false,           // 現在のターン処理が進行中か（二重起動防止）
-    lastTurnStamp: '',         // 最後にメイン行動を実行したターン識別子
+    turnBusy: false,              // 現在のターン処理が進行中か
     pendingRouteWaiter: null,
     pendingPropWaiter: null,
-    bufferedRoutePath: null,
-    bufferedPropEnd: false,
+    bufferedRoute: null,          // { turnStamp, path }
+    bufferedPropEndStamp: '',
     roomRef: null,
     actionsRef: null,
     presenceRef: null,
@@ -63,6 +63,22 @@ const onlineState = {
 
 function getCurrentTurnStamp() {
     return `${gameState.year}-${gameState.month}-${gameState.turnIndex}`;
+}
+
+function updateMySlotIndexFromSlots(uid) {
+    if (!uid || !onlineState.slots) {
+        onlineState.mySlotIndex = -1;
+        return;
+    }
+    let foundSlot = -1;
+    for (let i = 0; i < 6; i++) {
+        const s = onlineState.slots[i];
+        if (s && s.ownerUid === uid) {
+            foundSlot = i;
+            break;
+        }
+    }
+    onlineState.mySlotIndex = foundSlot;
 }
 
 // Firebase 初期化 ＆ 匿名ログイン
@@ -227,7 +243,7 @@ async function joinOnlineRoom(rawCode) {
 
         // 1. すでに自分が着席していたスロットがあれば再接続復帰
         let targetSlot = -1;
-        for (let i = 0; i < pCount; i++) {
+        for (let i = 0; i < 6; i++) {
             if (slots[i] && slots[i].ownerUid === uid) {
                 targetSlot = i;
                 break;
@@ -274,7 +290,7 @@ async function joinOnlineRoom(rawCode) {
         }
 
         await attachToRoom(roomId);
-        setOnlineStatusText(`ルーム ${roomId} に入室しました！`);
+        setOnlineStatusText(`ルーム ${roomId} に入室しました！（スロット${onlineState.mySlotIndex + 1}）`);
     } catch (err) {
         console.error(err);
         setOnlineStatusText(`入室エラー: ${err.message}`, true);
@@ -321,16 +337,7 @@ async function attachToRoom(roomId) {
         onlineState.slots = data.slots || {};
         onlineState.presence = data.presence || {};
 
-        const pCount = onlineState.roomMeta.playerCount || 3;
-        let foundSlot = -1;
-        for (let i = 0; i < pCount; i++) {
-            if (onlineState.slots[i] && onlineState.slots[i].ownerUid === uid) {
-                foundSlot = i;
-                break;
-            }
-        }
-        onlineState.mySlotIndex = foundSlot;
-
+        updateMySlotIndexFromSlots(uid);
         claimHostIfNeeded();
 
         if (onlineState.inLobby) {
@@ -345,11 +352,11 @@ async function attachToRoom(roomId) {
 
     onlineState.lastActionKey = '';
     onlineState.appliedKeys = new Set();
+    onlineState.executedStamps = new Set();
     onlineState.actionQueue = Promise.resolve();
     onlineState.turnBusy = false;
-    onlineState.lastTurnStamp = '';
-    onlineState.bufferedRoutePath = null;
-    onlineState.bufferedPropEnd = false;
+    onlineState.bufferedRoute = null;
+    onlineState.bufferedPropEndStamp = '';
 
     // 途中再接続時：スナップショットがあれば盤面を即復元
     const initSnap = await onlineState.roomRef.once('value');
@@ -357,6 +364,7 @@ async function attachToRoom(roomId) {
     onlineState.roomMeta = initVal.meta || {};
     onlineState.slots = initVal.slots || {};
     onlineState.presence = initVal.presence || {};
+    updateMySlotIndexFromSlots(uid);
     claimHostIfNeeded();
 
     if (initVal.meta && initVal.meta.status === 'playing' && initVal.snapshot) {
@@ -378,7 +386,11 @@ async function attachToRoom(roomId) {
 
         onlineState.actionQueue = onlineState.actionQueue
             .then(() => processOnlineAction(key, action))
-            .catch(err => console.error('[OnlineActionError]', err));
+            .catch(err => {
+                console.error('[OnlineActionError]', err);
+                onlineState.turnBusy = false;
+                showToast(`⚠️ 同期エラーが発生しました: ${err.message}`, 5000);
+            });
     });
 }
 
@@ -437,11 +449,20 @@ function syncOnlinePlayersConnectionState() {
         }
     });
 
-    // ホスト昇格や切断代打ち開始で自分の担当になった場合、未着手ターンのみCPU思考を開始
-    const nowControlMine = canControlCurrentTurn();
+    const cur = gameState.players[gameState.turnIndex];
     const stamp = getCurrentTurnStamp();
-    if (!wasControlMine && nowControlMine && !isPlayerInputReady && !onlineState.turnBusy && onlineState.lastTurnStamp !== stamp) {
-        const cur = gameState.players[gameState.turnIndex];
+    const nowControlMine = canControlCurrentTurn();
+
+    // 自分の手番なのにボタンが無効のまま止まってしまった場合の自動復旧
+    if (cur && !cur.isCpu && cur.index === onlineState.mySlotIndex && !isPlayerInputReady && !onlineState.turnBusy && !onlineState.executedStamps.has(stamp)) {
+        if (!pendingRouteResolver && !pendingPropResolver && !pendingCutinResolver && !pendingSettlementResolver) {
+            isPlayerInputReady = true;
+            updateHUD();
+        }
+    }
+
+    // ホスト昇格や切断代打ち開始で自分の担当になった場合、未着手ターンのみCPU思考を開始
+    if (!wasControlMine && nowControlMine && !isPlayerInputReady && !onlineState.turnBusy && !onlineState.executedStamps.has(stamp)) {
         if (cur && cur.isCpu && !pendingRouteResolver && !pendingPropResolver && !onlineState.pendingRouteWaiter && !onlineState.pendingPropWaiter) {
             runCpuTurn(cur, gameSessionId);
         }
@@ -477,12 +498,12 @@ function detachFromRoom(clearStorage = true) {
     onlineState.presence = {};
     onlineState.lastActionKey = '';
     onlineState.appliedKeys = new Set();
+    onlineState.executedStamps = new Set();
     onlineState.turnBusy = false;
-    onlineState.lastTurnStamp = '';
     onlineState.pendingRouteWaiter = null;
     onlineState.pendingPropWaiter = null;
-    onlineState.bufferedRoutePath = null;
-    onlineState.bufferedPropEnd = false;
+    onlineState.bufferedRoute = null;
+    onlineState.bufferedPropEndStamp = '';
 
     if (clearStorage) {
         try {
@@ -494,7 +515,7 @@ function detachFromRoom(clearStorage = true) {
     }
 }
 
-// アクションを Firebase へ発行
+// アクションを Firebase へ発行（失敗時はエラー通知＆ボタン自動復帰）
 async function pushOnlineAction(type, payload = {}, seed = null) {
     if (!onlineState.active && type !== 'START_GAME') return;
     if (!onlineState.actionsRef) return;
@@ -507,7 +528,18 @@ async function pushOnlineAction(type, payload = {}, seed = null) {
         payload,
         ts: firebase.database.ServerValue.TIMESTAMP
     };
-    await onlineState.actionsRef.push(actionObj);
+    try {
+        await onlineState.actionsRef.push(actionObj);
+    } catch (err) {
+        console.error('[pushOnlineAction Error]', type, err);
+        showToast(`⚠️ 送信エラー (${type}): ${err.message}`, 6000);
+        if (type === 'ROLL_DICE' || type === 'USE_CARD' || type === 'FLIGHT') {
+            if (isMyOnlineTurn()) {
+                isPlayerInputReady = true;
+                updateHUD();
+            }
+        }
+    }
 }
 
 // ホスト用：ターン終了後に復元用スナップショットを保存
@@ -552,10 +584,10 @@ async function restoreFromOnlineSnapshot(snap) {
     onlineState.active = true;
     onlineState.inLobby = false;
     onlineState.lastActionKey = snap.lastActionKey || '';
+    onlineState.executedStamps = new Set();
     onlineState.turnBusy = false;
-    onlineState.lastTurnStamp = '';
-    onlineState.bufferedRoutePath = null;
-    onlineState.bufferedPropEnd = false;
+    onlineState.bufferedRoute = null;
+    onlineState.bufferedPropEndStamp = '';
 
     gameState.running = true;
     gameState.year = snap.year || 1;
@@ -566,7 +598,7 @@ async function restoreFromOnlineSnapshot(snap) {
     gameState.bonbyMonths = snap.bonbyMonths || 0;
     gameState.bonbyIsKing = !!snap.bonbyIsKing;
 
-    // 物件データの安全な復元（Firebase経由でownerIndexが欠落した物件も補完）
+    // 物件データの安全な復元
     const baseProps = createInitialProperties();
     const savedProps = snap.properties || {};
     Object.keys(baseProps).forEach(cityId => {
@@ -638,7 +670,7 @@ async function processOnlineAction(key, action) {
             onlineState.pendingRouteWaiter = null;
             fn(routeArr);
         } else {
-            onlineState.bufferedRoutePath = routeArr;
+            onlineState.bufferedRoute = { turnStamp: action.turnStamp || '', path: routeArr };
         }
         return;
     }
@@ -671,7 +703,7 @@ async function processOnlineAction(key, action) {
             onlineState.pendingPropWaiter = null;
             fn();
         } else {
-            onlineState.bufferedPropEnd = true;
+            onlineState.bufferedPropEndStamp = action.turnStamp || getCurrentTurnStamp();
         }
         return;
     }
@@ -688,17 +720,38 @@ async function processOnlineAction(key, action) {
 
     if (!gameState.running) return;
 
-    // 同一ターンでの重複メインアクションをブロック
-    const curStamp = getCurrentTurnStamp();
-    if (action.turnStamp && action.turnStamp !== curStamp) {
+    const actionStamp = action.turnStamp || '';
+
+    // すでに実行済みのターンへの重複送信のみブロック
+    if (actionStamp && onlineState.executedStamps.has(actionStamp)) {
         onlineState.lastActionKey = key;
         return;
     }
-    if (onlineState.lastTurnStamp === curStamp) {
+
+    // 相手端末が少し早く次ターンへ進んで早着した場合は、破棄せずターン切り替わりを最大1.5秒待つ
+    if (actionStamp && actionStamp !== getCurrentTurnStamp()) {
+        for (let w = 0; w < 15; w++) {
+            await sleep(100);
+            if (!gameState.running) return;
+            if (actionStamp === getCurrentTurnStamp()) break;
+        }
+    }
+
+    const activeStamp = actionStamp || getCurrentTurnStamp();
+    if (onlineState.executedStamps.has(activeStamp)) {
         onlineState.lastActionKey = key;
         return;
     }
-    onlineState.lastTurnStamp = curStamp;
+
+    // 古いターンの残骸バッファをクリア
+    if (onlineState.bufferedRoute && onlineState.bufferedRoute.turnStamp && onlineState.bufferedRoute.turnStamp !== activeStamp) {
+        onlineState.bufferedRoute = null;
+    }
+    if (onlineState.bufferedPropEndStamp && onlineState.bufferedPropEndStamp !== activeStamp) {
+        onlineState.bufferedPropEndStamp = '';
+    }
+
+    onlineState.executedStamps.add(activeStamp);
     onlineState.turnBusy = true;
 
     const curPlayer = gameState.players[gameState.turnIndex];
@@ -747,10 +800,10 @@ function startOnlineGameFromAction(action) {
 
     onlineState.active = true;
     onlineState.inLobby = false;
+    onlineState.executedStamps = new Set();
     onlineState.turnBusy = false;
-    onlineState.lastTurnStamp = '';
-    onlineState.bufferedRoutePath = null;
-    onlineState.bufferedPropEnd = false;
+    onlineState.bufferedRoute = null;
+    onlineState.bufferedPropEndStamp = '';
 
     const tokyoIdx = cityMap['tokyo'].nodeIndex;
     gameState.running = true;
@@ -802,12 +855,15 @@ function startOnlineGameFromAction(action) {
     beginTurn(gameSessionId);
 }
 
-// 他プレイヤーのルート選択待ち（早着バッファ＋タイムアウト自動復帰付き）
+// 他プレイヤーのルート選択待ち（ターン照合付き早着バッファ＋タイムアウト自動復帰）
 function waitForOnlineRouteChoice(playerName, fallbackPath = null) {
-    if (onlineState.bufferedRoutePath) {
-        const path = onlineState.bufferedRoutePath;
-        onlineState.bufferedRoutePath = null;
-        return Promise.resolve(path);
+    const curStamp = getCurrentTurnStamp();
+    if (onlineState.bufferedRoute) {
+        const buf = onlineState.bufferedRoute;
+        onlineState.bufferedRoute = null;
+        if (!buf.turnStamp || buf.turnStamp === curStamp) {
+            return Promise.resolve(buf.path);
+        }
     }
     showToast(`🚦 ${playerName} が進むマスを選択中...`, 15000);
     return new Promise(resolve => {
@@ -819,7 +875,6 @@ function waitForOnlineRouteChoice(playerName, fallbackPath = null) {
             resolve(path);
         };
         onlineState.pendingRouteWaiter = finish;
-        // 通信途切れ等で選択が届かない場合の自動復帰（18秒）
         setTimeout(() => {
             if (!done && fallbackPath) {
                 finish(fallbackPath);
@@ -828,12 +883,14 @@ function waitForOnlineRouteChoice(playerName, fallbackPath = null) {
     });
 }
 
-// 他プレイヤーの物件ショップ操作待ち（早着バッファ＋タイムアウト自動復帰付き）
+// 他プレイヤーの物件ショップ操作待ち（ターン照合付き早着バッファ＋タイムアウト自動復帰）
 function waitForOnlinePropertyEnd(playerName, cityName) {
-    if (onlineState.bufferedPropEnd) {
-        onlineState.bufferedPropEnd = false;
+    const curStamp = getCurrentTurnStamp();
+    if (onlineState.bufferedPropEndStamp && onlineState.bufferedPropEndStamp === curStamp) {
+        onlineState.bufferedPropEndStamp = '';
         return Promise.resolve();
     }
+    onlineState.bufferedPropEndStamp = '';
     showToast(`🏙️ ${playerName} が ${cityName} で物件を選択中...`, 15000);
     return new Promise(resolve => {
         let done = false;
@@ -844,7 +901,6 @@ function waitForOnlinePropertyEnd(playerName, cityName) {
             resolve();
         };
         onlineState.pendingPropWaiter = finish;
-        // 買い物画面のまま放置・切断された場合の自動復帰（25秒）
         setTimeout(() => {
             if (!done) {
                 finish();
