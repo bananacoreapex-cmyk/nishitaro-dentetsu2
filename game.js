@@ -47,8 +47,24 @@ const gameState = {
     properties: {}
 };
 
+// オンライン同期用ユーティリティ（online.js 未読み込み時にも安全動作）
 function _rand() {
-    return (typeof gameRandom === 'function') ? gameRandom() : Math.random();
+    return typeof gameRandom === 'function' ? gameRandom() : Math.random();
+}
+
+function _isOnline() {
+    return typeof isOnlineMode === 'function' && isOnlineMode();
+}
+
+function _canControl() {
+    return typeof canControlCurrentTurn === 'function' ? canControlCurrentTurn() : true;
+}
+
+function getCutinAutoCloseMs(player, cpuMs = 1700) {
+    if (_isOnline()) {
+        return _canControl() ? Math.max(cpuMs, 2600) : Math.max(cpuMs, 2200);
+    }
+    return (player && player.isCpu) ? cpuMs : 0;
 }
 
 /**
@@ -206,12 +222,7 @@ function pickNextGoalCity(excludeId) {
 }
 
 function saveGame() {
-    if (!gameState.running) return;
-    // オンライン対戦中はホストがFirebaseへスナップショット保存
-    if (typeof isOnlineMode === 'function' && isOnlineMode()) {
-        if (typeof saveOnlineSnapshot === 'function') saveOnlineSnapshot();
-        return;
-    }
+    if (!gameState.running || _isOnline()) return;
     try {
         const now = new Date();
         const savedAt = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -246,7 +257,10 @@ function saveGame() {
 }
 
 function startNewGame() {
-    if (typeof detachFromRoom === 'function') detachFromRoom(true);
+    if (typeof detachFromRoom === 'function' && typeof onlineState !== 'undefined' && (onlineState.active || onlineState.inLobby)) {
+        detachFromRoom(true);
+    }
+
     ensureAudio();
     startBGM();
     sfx.fanfare();
@@ -307,7 +321,10 @@ function continueSavedGame() {
         if (!raw) return;
         const data = JSON.parse(raw);
 
-        if (typeof detachFromRoom === 'function') detachFromRoom(true);
+        if (typeof detachFromRoom === 'function' && typeof onlineState !== 'undefined' && (onlineState.active || onlineState.inLobby)) {
+            detachFromRoom(true);
+        }
+
         ensureAudio();
         startBGM();
         sfx.fanfare();
@@ -338,7 +355,16 @@ function continueSavedGame() {
             const safePos = validIdx ? p.pos : tokyoIdx;
             const safePrev = (validIdx && p.prevPos >= 0 && p.prevPos <= maxNodeIdx) ? p.prevPos : -1;
             const fixedName = p.isCpu ? getCpuFixedName(idx) : ((p.name || '').trim() || DEFAULT_NAMES[idx]);
-            const obj = { ...p, name: fixedName, pos: safePos, prevPos: safePrev, skipTurns: p.skipTurns || 0, index: idx, kartObj: null };
+            const obj = {
+                ...p,
+                name: fixedName,
+                pos: safePos,
+                prevPos: safePrev,
+                cards: Array.isArray(p.cards) ? [...p.cards] : [],
+                skipTurns: p.skipTurns || 0,
+                index: idx,
+                kartObj: null
+            };
             obj.kartObj = createKart3D(obj);
             return obj;
         });
@@ -370,9 +396,10 @@ function continueSavedGame() {
 
 function returnToTitle() {
     sfx.click();
-    saveGame();
-    if (typeof isOnlineMode === 'function' && isOnlineMode() && typeof detachFromRoom === 'function') {
-        detachFromRoom(true);
+    if (_isOnline()) {
+        if (typeof detachFromRoom === 'function') detachFromRoom(true);
+    } else {
+        saveGame();
     }
     gameSessionId++;
     gameState.running = false;
@@ -399,7 +426,7 @@ function returnToTitle() {
 async function beginTurn(sessionId) {
     if (sessionId !== gameSessionId || !gameState.running) return;
     const player = gameState.players[gameState.turnIndex];
-    const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
+    if (!player) return;
     isPlayerInputReady = false;
     clearChoiceRings();
     updateHUD();
@@ -425,31 +452,37 @@ async function beginTurn(sessionId) {
         return;
     }
 
-    if (onlineActive && !player.isCpu && typeof isMyOnlineTurn === 'function' && !isMyOnlineTurn()) {
-        showToast(`🌐 ${player.name} の操作を待っています...（${gameState.year}年目 ${gameState.month}月）`, 12000);
-    } else {
-        showToast(`${player.name} のターン！（${gameState.year}年目 ${gameState.month}月）`, 5500);
-    }
+    showToast(`${player.name} のターン！（${gameState.year}年目 ${gameState.month}月）`, 5500);
     await sleep(500);
     if (sessionId !== gameSessionId) return;
 
-    if (player.isCpu) {
-        // オンライン時はホスト端末だけがCPU思考＆アクション送信を実行
-        if (!onlineActive || (typeof canControlCurrentTurn === 'function' && canControlCurrentTurn())) {
-            await runCpuTurn(player, sessionId);
+    if (_isOnline()) {
+        if (player.isCpu) {
+            if (_canControl()) {
+                await runCpuTurn(player, sessionId);
+            } else {
+                showToast(`🤖 ${player.name} の行動を待っています...`, 5000);
+            }
+        } else if (_canControl()) {
+            isPlayerInputReady = true;
+            updateHUD();
+        } else {
+            showToast(`⏳ ${player.name} の操作を待っています...`, 5000);
         }
+        return;
+    }
+
+    if (player.isCpu) {
+        await runCpuTurn(player, sessionId);
     } else {
-        isPlayerInputReady = !onlineActive || (typeof isMyOnlineTurn === 'function' && isMyOnlineTurn());
+        isPlayerInputReady = true;
         updateHUD();
     }
 }
 
-async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedValue = null, fromNetwork = false) {
+async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedValue = null, fromOnline = false) {
     if (sessionId !== gameSessionId) return;
-    const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
-
-    // オンライン時：操作端末からはまずアクションを送信し、全端末共通のシード受信後に実行
-    if (onlineActive && !fromNetwork) {
+    if (_isOnline() && !fromOnline) {
         isPlayerInputReady = false;
         updateHUD();
         await pushOnlineAction('ROLL_DICE', { diceCount, fixedValue });
@@ -536,23 +569,25 @@ async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedVa
     if (reachable.size === 1) {
         chosenPath = reachable.values().next().value;
     } else if (player.isCpu) {
-        if (!onlineActive) {
+        if (!_isOnline() || _canControl()) {
             chosenPath = chooseCpuRoute(player, reachable, goalNodeIdx);
-        } else if (typeof canControlCurrentTurn === 'function' && canControlCurrentTurn()) {
-            chosenPath = chooseCpuRoute(player, reachable, goalNodeIdx);
-            await pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
+            if (_isOnline() && chosenPath) {
+                pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
+            }
         } else {
-            chosenPath = await waitForOnlineRouteChoice(player.name);
-        }
-    } else if (!onlineActive || (typeof isMyOnlineTurn === 'function' && isMyOnlineTurn())) {
-        showChoiceRings(reachable);
-        chosenPath = await waitForHumanRouteChoice(reachable, totalSteps);
-        clearChoiceRings();
-        if (onlineActive && chosenPath) {
-            await pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
+            chosenPath = await waitForOnlineRouteChoice(player.name, reachable.values().next().value);
         }
     } else {
-        chosenPath = await waitForOnlineRouteChoice(player.name);
+        if (!_isOnline() || _canControl()) {
+            showChoiceRings(reachable);
+            chosenPath = await waitForHumanRouteChoice(reachable, totalSteps);
+            clearChoiceRings();
+            if (_isOnline() && chosenPath) {
+                pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
+            }
+        } else {
+            chosenPath = await waitForOnlineRouteChoice(player.name, reachable.values().next().value);
+        }
     }
 
     if (sessionId !== gameSessionId || !chosenPath) return;
@@ -595,7 +630,7 @@ async function checkBonbyCrossing(player, nodeIdx, sessionId) {
         }, {
             theme,
             charType,
-            autoCloseMs: player.isCpu ? 1600 : 0
+            autoCloseMs: getCutinAutoCloseMs(player, 1600)
         });
         return;
     }
@@ -619,7 +654,7 @@ async function checkBonbyCrossing(player, nodeIdx, sessionId) {
         }, {
             theme,
             charType,
-            autoCloseMs: player.isCpu ? 1600 : 0
+            autoCloseMs: getCutinAutoCloseMs(player, 1600)
         });
     }
 }
@@ -653,7 +688,12 @@ async function movePlayerAlongPath(player, path, sessionId) {
                 );
             }
             if (t >= 1) break;
-            await new Promise(r => requestAnimationFrame(r));
+            await new Promise(r => {
+                let done = false;
+                const finish = () => { if (!done) { done = true; r(); } };
+                requestAnimationFrame(finish);
+                setTimeout(finish, 40);
+            });
         }
 
         player.prevPos = fromIdx;
@@ -675,30 +715,30 @@ async function triggerOrangeEvent(player, sessionId) {
 
     if (pick === 0) {
         sfx.click();
-        await showDialogueCutin('eventMatiaSeason', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: player.isCpu ? 1400 : 0 });
+        await showDialogueCutin('eventMatiaSeason', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1400) });
     } else if (pick === 1) {
         sfx.click();
-        await showDialogueCutin('eventMatiaProverb', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: player.isCpu ? 1400 : 0 });
+        await showDialogueCutin('eventMatiaProverb', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1400) });
     } else if (pick === 2) {
         sfx.step();
-        await showDialogueCutin('eventMatiaMeow', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: player.isCpu ? 1400 : 0 });
+        await showDialogueCutin('eventMatiaMeow', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1400) });
     } else if (pick === 3) {
         const tax = player.money > 0 ? Math.floor(player.money * 0.25) : 0;
         if (tax > 0) {
             player.money -= tax;
             sfx.danger(); triggerSpeedLines(true, 1300); cameraShake = 0.55;
             showFloatingMoney(-tax); updateHUD();
-            await showDialogueCutin('eventMatiaTax', { player: player.name, money: formatMoney(tax) }, { theme: 'danger', charType: 'matia', autoCloseMs: player.isCpu ? 1700 : 0 });
+            await showDialogueCutin('eventMatiaTax', { player: player.name, money: formatMoney(tax) }, { theme: 'danger', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1700) });
         } else {
             sfx.bad();
-            await showDialogueCutin('eventMatiaTaxZero', { player: player.name }, { theme: 'danger', charType: 'matia', autoCloseMs: player.isCpu ? 1500 : 0 });
+            await showDialogueCutin('eventMatiaTaxZero', { player: player.name }, { theme: 'danger', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1500) });
         }
     } else {
         const allowance = 5000;
         player.money += allowance;
         sfx.fanfare(); triggerFlash(); spawnConfettiBurst(player.pos, 75);
         showFloatingMoney(allowance); updateHUD();
-        await showDialogueCutin('eventMatiaAllowance', { player: player.name, money: formatMoney(allowance) }, { theme: 'gold', charType: 'matia', autoCloseMs: player.isCpu ? 1700 : 0 });
+        await showDialogueCutin('eventMatiaAllowance', { player: player.name, money: formatMoney(allowance) }, { theme: 'gold', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1700) });
     }
 }
 
@@ -706,7 +746,7 @@ async function triggerOrangeEvent(player, sessionId) {
 async function triggerKageEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
     const pick = Math.floor(_rand() * 4);
-    const autoMs = player.isCpu ? 1800 : 0;
+    const autoMs = getCutinAutoCloseMs(player, 1800);
 
     if (pick === 0) {
         // 影1：鹿児島へ強制ワープ（ワープ先での物件購入はなし）
@@ -769,14 +809,14 @@ async function triggerAngelEvent(player, sessionId) {
 
     sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1600); spawnConfettiBurst(player.pos, 95);
     await showDialogueCutin('eventAngel', { player: player.name }, {
-        theme: 'gold', charType: 'angel', autoCloseMs: player.isCpu ? 1900 : 0
+        theme: 'gold', charType: 'angel', autoCloseMs: getCutinAutoCloseMs(player, 1900)
     });
 }
 
 // ギャンブルマン（1/80）：ルーレットで偶数なら所持金2倍、奇数なら半分（0円以下は不発）
 async function triggerGambleEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
-    const autoMs = player.isCpu ? 1900 : 0;
+    const autoMs = getCutinAutoCloseMs(player, 1900);
 
     if (player.money <= 0) {
         sfx.bad();
@@ -820,7 +860,7 @@ async function triggerJijiEvent(player, sessionId) {
 
     sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1800); cameraShake = 0.75; spawnConfettiBurst(player.pos, 110);
     await showDialogueCutin('eventJiji', { player: player.name, money: formatMoney(gift) }, {
-        theme: 'gold', charType: 'jiji', autoCloseMs: player.isCpu ? 1900 : 0
+        theme: 'gold', charType: 'jiji', autoCloseMs: getCutinAutoCloseMs(player, 1900)
     });
 }
 
@@ -828,10 +868,10 @@ async function triggerJijiEvent(player, sessionId) {
 async function rollSuddenEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
     const r = _rand();
-    const pKage   = 1 / 80;
+    const pKage = 1 / 80;
     const pGamble = 1 / 80;
-    const pAngel  = 1 / 100;
-    const pJiji   = 1 / 100;
+    const pAngel = 1 / 100;
+    const pJiji = 1 / 100;
 
     if (r < pKage) {
         await triggerKageEvent(player, sessionId);
@@ -846,7 +886,6 @@ async function rollSuddenEvent(player, sessionId) {
 
 async function resolveArrival(player, sessionId, fromDice = false) {
     if (sessionId !== gameSessionId) return;
-    const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
     const node = nodes[player.pos];
 
     if (node.cityId && node.cityId === gameState.goalCityId) {
@@ -857,7 +896,7 @@ async function resolveArrival(player, sessionId, fromDice = false) {
 
         await showDialogueCutin('goalArrival', {
             player: player.name, city: node.city.name, money: formatMoney(bonus)
-        }, { theme: 'gold', charType: 'guide', autoCloseMs: player.isCpu ? 2000 : 0 });
+        }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 2000) });
         if (sessionId !== gameSessionId) return;
 
         if (gameState.players.length >= 2) {
@@ -876,7 +915,7 @@ async function resolveArrival(player, sessionId, fromDice = false) {
                 const victim = gameState.players[farthestIdx];
                 sfx.danger(); triggerSpeedLines(true, 1200); updateHUD();
 
-                await showDialogueCutin('bonbyAttach', { target: victim.name }, { theme: 'danger', charType: 'bonby', autoCloseMs: player.isCpu ? 1800 : 0 });
+                await showDialogueCutin('bonbyAttach', { target: victim.name }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
                 if (sessionId !== gameSessionId) return;
             }
         }
@@ -891,8 +930,11 @@ async function resolveArrival(player, sessionId, fromDice = false) {
     if (node.kind === 'city') {
         if (player.isCpu) {
             await handleCpuPropertyPurchase(player, node.cityId, sessionId);
-        } else if (!onlineActive || (typeof isMyOnlineTurn === 'function' && isMyOnlineTurn())) {
+        } else if (!_isOnline() || _canControl()) {
             await openPropertyModal(player, node.cityId);
+            if (_isOnline()) {
+                pushOnlineAction('END_PROP', { cityId: node.cityId });
+            }
         } else {
             await waitForOnlinePropertyEnd(player.name, node.city ? node.city.name : '');
         }
@@ -952,7 +994,7 @@ async function triggerBonbyMischief(player, sessionId) {
         sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1700); cameraShake = 0.85; updateHUD();
 
         await showDialogueCutin('yansonTransform', { player: player.name }, {
-            theme: 'purple', charType: 'king', autoCloseMs: player.isCpu ? 1800 : 0
+            theme: 'purple', charType: 'king', autoCloseMs: getCutinAutoCloseMs(player, 1800)
         });
         if (sessionId !== gameSessionId) return;
     }
@@ -962,7 +1004,7 @@ async function triggerBonbyMischief(player, sessionId) {
     const charType = isKing ? 'king' : 'bonby';
     const power = isKing ? 2 : 1;
     const negTheme = isKing ? 'purple' : 'danger';
-    const autoMs = player.isCpu ? 1600 : 0;
+    const autoMs = getCutinAutoCloseMs(player, 1600);
     const pick = Math.floor(_rand() * 10);
 
     if (pick === 0) {
@@ -1065,7 +1107,7 @@ async function triggerBonbyMischief(player, sessionId) {
         }
     } else if (pick >= 5 && pick <= 8) {
         sfx.click();
-        await showDialogueCutin(`bonbyTalk${pick - 4}`, { char: charName, player: player.name }, { theme: isKing ? 'purple' : 'speed', charType, autoCloseMs: player.isCpu ? 1400 : 0 });
+        await showDialogueCutin(`bonbyTalk${pick - 4}`, { char: charName, player: player.name }, { theme: isKing ? 'purple' : 'speed', charType, autoCloseMs: getCutinAutoCloseMs(player, 1400) });
     } else {
         const leader = [...gameState.players].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
         if (leader && leader.index !== player.index && leader.cards.length > 0 && player.cards.length < 8) {
@@ -1091,7 +1133,7 @@ async function celebrateCityMonopoly(player, cityId) {
     if (!city) return;
     sfx.fanfare(); triggerFlash(); spawnConfettiBurst(city.nodeIndex, 80);
     await showDialogueCutin('cityMonopoly', { player: player.name, city: city.name }, {
-        theme: 'gold', charType: 'guide', autoCloseMs: player.isCpu ? 1600 : 0
+        theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1600)
     });
 }
 
@@ -1127,18 +1169,17 @@ async function handleCpuPropertyPurchase(player, cityId, sessionId) {
     }
 }
 
-async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget = null, fromNetwork = false) {
+async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget = null, fromOnline = false) {
     const cid = player.cards[cardIdx];
     const def = CARD_DEFS[cid];
     if (!def) return;
-    const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
 
     // 目的地到着カード（現在の目的地へ即ワープ＆ゴール）
     if (def.goalWarp) {
         const goalCity = cityMap[gameState.goalCityId];
         if (!goalCity) return;
 
-        if (onlineActive && !fromNetwork) {
+        if (_isOnline() && !fromOnline) {
             isPlayerInputReady = false;
             updateHUD();
             await pushOnlineAction('USE_CARD', { cardIdx, target: null });
@@ -1167,7 +1208,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
         }, {
             theme: 'gold',
             charType: 'angel',
-            autoCloseMs: player.isCpu ? 1800 : 0
+            autoCloseMs: getCutinAutoCloseMs(player, 1800)
         });
 
         if (sessionId !== gameSessionId) return;
@@ -1182,7 +1223,8 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             chosenVal = await openFixedDiceModal(player, def);
             if (!chosenVal || sessionId !== gameSessionId) return;
         }
-        if (onlineActive && !fromNetwork) {
+
+        if (_isOnline() && !fromOnline) {
             isPlayerInputReady = false;
             updateHUD();
             await pushOnlineAction('USE_CARD', { cardIdx, target: chosenVal });
@@ -1198,7 +1240,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
         showToast(`${def.icon} ${player.name} は「${def.name}」で【${chosenVal}】を指定した！`, 6000);
 
         if (sessionId !== gameSessionId) return;
-        await rollDiceAndMove(1, sessionId, chosenVal, fromNetwork);
+        await rollDiceAndMove(1, sessionId, chosenVal, fromOnline);
         return;
     }
 
@@ -1209,7 +1251,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                 showToast(`${def.icon} 対象にできる他のプレイヤーがいません！`, 6000);
                 return;
             }
-            if (onlineActive && !fromNetwork) {
+            if (_isOnline() && !fromOnline) {
                 isPlayerInputReady = false;
                 updateHUD();
                 await pushOnlineAction('USE_CARD', { cardIdx, target: null });
@@ -1250,7 +1292,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             await showDialogueCutin('cardYK', { player: player.name }, {
                 theme: 'purple',
                 charType: 'homunculus',
-                autoCloseMs: player.isCpu ? 2200 : 0
+                autoCloseMs: getCutinAutoCloseMs(player, 2200)
             });
 
             if (sessionId !== gameSessionId) return;
@@ -1268,15 +1310,15 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                 selection = await openCardStealModal(player);
                 if (!selection || sessionId !== gameSessionId) return;
             }
-            if (onlineActive && !fromNetwork) {
+            const target = gameState.players[selection.targetIndex];
+            if (!target || target.cards.length === 0 || selection.cardIndex < 0 || selection.cardIndex >= target.cards.length) return;
+
+            if (_isOnline() && !fromOnline) {
                 isPlayerInputReady = false;
                 updateHUD();
                 await pushOnlineAction('USE_CARD', { cardIdx, target: selection });
                 return;
             }
-
-            const target = gameState.players[selection.targetIndex];
-            if (!target || target.cards.length === 0 || selection.cardIndex < 0 || selection.cardIndex >= target.cards.length) return;
 
             isPlayerInputReady = false;
             player.cards.splice(cardIdx, 1);
@@ -1287,7 +1329,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6; spawnConfettiBurst(player.pos, 65);
             await showDialogueCutin('cardStealCard', {
                 player: player.name, target: target.name, card: CARD_DEFS[stolenCid] ? CARD_DEFS[stolenCid].name : stolenCid
-            }, { theme: 'gold', charType: 'guide', autoCloseMs: player.isCpu ? 1800 : 0 });
+            }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
 
             if (sessionId !== gameSessionId) return;
             if (gameState.bonbyOwnerIndex === player.index) {
@@ -1320,13 +1362,6 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             targetIdx = await openTargetModal(player, def);
             if (targetIdx === null || sessionId !== gameSessionId) return;
         }
-        if (onlineActive && !fromNetwork) {
-            isPlayerInputReady = false;
-            updateHUD();
-            await pushOnlineAction('USE_CARD', { cardIdx, target: targetIdx });
-            return;
-        }
-
         const target = gameState.players[targetIdx];
         if (!target) return;
 
@@ -1334,6 +1369,13 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             const topCandidates = getTopPropertyCandidates(target.index);
             if (topCandidates.length === 0) {
                 showToast(`${def.icon} ${target.name} は所有物件を持っていません！`, 6000);
+                return;
+            }
+
+            if (_isOnline() && !fromOnline) {
+                isPlayerInputReady = false;
+                updateHUD();
+                await pushOnlineAction('USE_CARD', { cardIdx, target: targetIdx });
                 return;
             }
 
@@ -1355,7 +1397,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                 prop: chosen.item.name,
                 city: chosen.cityName,
                 money: formatMoney(chosen.item.price)
-            }, { theme: 'gold', charType: 'guide', autoCloseMs: player.isCpu ? 1800 : 0 });
+            }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
 
             if (sessionId !== gameSessionId) return;
 
@@ -1369,6 +1411,13 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                 if (sessionId !== gameSessionId) return;
             }
             await endTurn(sessionId);
+            return;
+        }
+
+        if (_isOnline() && !fromOnline) {
+            isPlayerInputReady = false;
+            updateHUD();
+            await pushOnlineAction('USE_CARD', { cardIdx, target: targetIdx });
             return;
         }
 
@@ -1388,7 +1437,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             const isSelf = (target.index === player.index);
             await showDialogueCutin(isSelf ? 'cardHiroshimaSelf' : 'cardHiroshimaOther', {
                 player: player.name, target: target.name
-            }, { theme: 'speed', charType: isSelf ? 'guide' : 'president_panic', suitColor: targetCol.hex, autoCloseMs: player.isCpu ? 1800 : 0 });
+            }, { theme: 'speed', charType: isSelf ? 'guide' : 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1800) });
         } else if (cid === 'steal') {
             const stealAmt = target.money > 0 ? Math.floor(target.money * 0.25) : 0;
             if (stealAmt > 0) {
@@ -1397,12 +1446,12 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                 spawnConfettiBurst(player.pos, 65); showFloatingMoney(stealAmt); updateHUD();
                 await showDialogueCutin('cardStealSuccess', {
                     player: player.name, target: target.name, money: formatMoney(stealAmt)
-                }, { theme: 'gold', charType: 'guide', autoCloseMs: player.isCpu ? 1800 : 0 });
+                }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
             } else {
                 sfx.bad();
                 await showDialogueCutin('cardStealFail', {
                     player: player.name, target: target.name
-                }, { theme: 'danger', charType: 'president_panic', suitColor: targetCol.hex, autoCloseMs: player.isCpu ? 1600 : 0 });
+                }, { theme: 'danger', charType: 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1600) });
             }
         } else if (cid === 'passbonby') {
             const prevCharName = gameState.bonbyIsKing ? CHAR_NAMES.king : CHAR_NAMES.bonby;
@@ -1411,7 +1460,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75; updateHUD();
             await showDialogueCutin('cardPassBonby', {
                 player: player.name, target: target.name, char: prevCharName
-            }, { theme: 'danger', charType: 'bonby', autoCloseMs: player.isCpu ? 1800 : 0 });
+            }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
         }
 
         if (sessionId !== gameSessionId) return;
@@ -1423,37 +1472,35 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
         return;
     }
 
-    // 移動系カード（急行・特急・新幹線・リニア・ロケット）
-    if (onlineActive && !fromNetwork) {
+    if (_isOnline() && !fromOnline) {
         isPlayerInputReady = false;
         updateHUD();
         await pushOnlineAction('USE_CARD', { cardIdx, target: null });
         return;
     }
 
+    isPlayerInputReady = false;
     player.cards.splice(cardIdx, 1);
     updateHUD();
 
     if (cid === 'rocket') {
         sfx.fanfare(); sfx.boost(); triggerFlash(); triggerSpeedLines(false, 1900); cameraShake = 0.85; spawnConfettiBurst(player.pos, 85);
-        await showDialogueCutin('cardRocket', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: player.isCpu ? 1500 : 1400 });
+        await showDialogueCutin('cardRocket', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? 1600 : (player.isCpu ? 1500 : 1400) });
     } else if (cid === 'linear') {
         sfx.boost(); triggerSpeedLines(false, 1500);
-        await showDialogueCutin('cardLinear', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: player.isCpu ? 1300 : 1200 });
+        await showDialogueCutin('cardLinear', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? 1400 : (player.isCpu ? 1300 : 1200) });
     } else {
         sfx.boost(); triggerSpeedLines(false, 1100);
         showToast(`${def.icon} ${player.name} は「${def.name}（サイコロ${def.dice}個）」を使った！`, 6000);
     }
 
     if (sessionId !== gameSessionId) return;
-    await rollDiceAndMove(def.dice, sessionId, null, fromNetwork);
+    await rollDiceAndMove(def.dice, sessionId, null, fromOnline);
 }
 
-async function executeFlight(player, targetAirport, sessionId = gameSessionId, fromNetwork = false) {
+async function executeFlight(player, targetAirport, sessionId = gameSessionId, fromOnline = false) {
     if (sessionId !== gameSessionId) return;
-    const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
-
-    if (onlineActive && !fromNetwork) {
+    if (_isOnline() && !fromOnline) {
         isPlayerInputReady = false;
         updateHUD();
         await pushOnlineAction('FLIGHT', { airportCityId: targetAirport.cityId });
@@ -1487,7 +1534,12 @@ async function executeFlight(player, targetAirport, sessionId = gameSessionId, f
         flightJet3D.lookAt(toNode.x, LAYER_Y.KART + Math.sin(Math.min(1, t + 0.05) * Math.PI) * 28, toNode.z);
         activeFlightState.x = x; activeFlightState.y = y; activeFlightState.z = z;
         if (t >= 1) break;
-        await new Promise(r => requestAnimationFrame(r));
+        await new Promise(r => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; r(); } };
+            requestAnimationFrame(finish);
+            setTimeout(finish, 40);
+        });
     }
 
     flightJet3D.visible = false;
@@ -1510,6 +1562,7 @@ async function executeFlight(player, targetAirport, sessionId = gameSessionId, f
 async function runCpuTurn(player, sessionId) {
     await sleep(600);
     if (sessionId !== gameSessionId) return;
+    if (_isOnline() && !_canControl()) return;
 
     const distToGoal = gameState.goalDistMap ? gameState.goalDistMap[player.pos] : 99;
     const curNode = nodes[player.pos];
@@ -1536,7 +1589,7 @@ async function runCpuTurn(player, sessionId) {
                 }
             }
             const useProb = player.cpuLevel === 'strong' ? 1.0 : (player.cpuLevel === 'normal' ? 0.9 : 0.65);
-            if (exactRoll !== null && _rand() < useProb) {
+            if (exactRoll !== null && Math.random() < useProb) {
                 await useCard(player, fixedIdx, sessionId, exactRoll);
                 return;
             }
@@ -1558,7 +1611,7 @@ async function runCpuTurn(player, sessionId) {
         // なすりつけカード
         const passIdx = player.cards.indexOf('passbonby');
         if (passIdx >= 0 && gameState.bonbyOwnerIndex === player.index) {
-            if (_rand() < (player.cpuLevel === 'weak' ? 0.6 : 0.95)) {
+            if (Math.random() < (player.cpuLevel === 'weak' ? 0.6 : 0.95)) {
                 const target = [...others].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
                 await useCard(player, passIdx, sessionId, target.index);
                 return;
@@ -1578,7 +1631,7 @@ async function runCpuTurn(player, sessionId) {
                 }
             });
             const useChance = player.cpuLevel === 'strong' ? 0.9 : (player.cpuLevel === 'normal' ? 0.7 : 0.45);
-            if (bestTargetIdx >= 0 && _rand() < useChance) {
+            if (bestTargetIdx >= 0 && Math.random() < useChance) {
                 await useCard(player, propStealIdx, sessionId, bestTargetIdx);
                 return;
             }
@@ -1601,7 +1654,7 @@ async function runCpuTurn(player, sessionId) {
             });
             const minVal = player.cpuLevel === 'strong' ? 60 : (player.cpuLevel === 'normal' ? 45 : 20);
             const useChance = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.65 : 0.4);
-            if (bestPick && bestVal >= minVal && _rand() < useChance) {
+            if (bestPick && bestVal >= minVal && Math.random() < useChance) {
                 await useCard(player, cardStealIdx, sessionId, bestPick);
                 return;
             }
@@ -1613,7 +1666,7 @@ async function runCpuTurn(player, sessionId) {
             const richest = [...others].sort((a, b) => b.money - a.money)[0];
             const threshold = player.cpuLevel === 'strong' ? 4000 : 2500;
             const useChance = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.6 : 0.35);
-            if (richest && richest.money >= threshold && _rand() < useChance) {
+            if (richest && richest.money >= threshold && Math.random() < useChance) {
                 await useCard(player, stealIdx, sessionId, richest.index);
                 return;
             }
@@ -1626,7 +1679,7 @@ async function runCpuTurn(player, sessionId) {
             const closestRival = [...others].sort((a, b) => gameState.goalDistMap[a.pos] - gameState.goalDistMap[b.pos])[0];
             const rivalDist = closestRival ? gameState.goalDistMap[closestRival.pos] : 999;
             const useChance = player.cpuLevel === 'strong' ? 0.8 : (player.cpuLevel === 'normal' ? 0.55 : 0.3);
-            if (closestRival && rivalDist < 14 && hiroDist > rivalDist + 8 && _rand() < useChance) {
+            if (closestRival && rivalDist < 14 && hiroDist > rivalDist + 8 && Math.random() < useChance) {
                 await useCard(player, hiroIdx, sessionId, closestRival.index);
                 return;
             }
@@ -1649,7 +1702,7 @@ async function runCpuTurn(player, sessionId) {
 
     if (moveCardIndices.length > 0) {
         const useProb = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.55 : 0.25);
-        if (distToGoal > 8 && _rand() < useProb) {
+        if (distToGoal > 8 && Math.random() < useProb) {
             let bestIdx = moveCardIndices[0].idx, bestScore = -999;
             moveCardIndices.forEach(({ idx, def }) => {
                 const score = -Math.abs(distToGoal - def.dice * 5.5);
@@ -1666,8 +1719,8 @@ async function runCpuTurn(player, sessionId) {
 function chooseCpuRoute(player, reachableMap, goalNodeIdx) {
     const entries = Array.from(reachableMap.entries());
     if (reachableMap.has(goalNodeIdx)) return reachableMap.get(goalNodeIdx);
-    if (player.cpuLevel === 'weak' && _rand() < 0.45) {
-        return entries[Math.floor(_rand() * entries.length)][1];
+    if (player.cpuLevel === 'weak' && Math.random() < 0.45) {
+        return entries[Math.floor(Math.random() * entries.length)][1];
     }
 
     const bonbyWeight = player.cpuLevel === 'strong' ? 180 : (player.cpuLevel === 'normal' ? 100 : 35);
@@ -1702,7 +1755,7 @@ function chooseCpuRoute(player, reachableMap, goalNodeIdx) {
             }
         }
 
-        if (player.cpuLevel === 'normal') score += (_rand() - 0.5) * 14;
+        if (player.cpuLevel === 'normal') score += (Math.random() - 0.5) * 14;
         if (score > bestScore) { bestScore = score; bestPath = path; }
     });
     return bestPath;
@@ -1716,13 +1769,21 @@ async function endTurn(sessionId) {
         gameState.turnIndex = 0;
         if (gameState.month === 10) {
             // 上期決算（10月終了時・50%支給）
+            const settleTimer = _isOnline()
+                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, 6000)
+                : null;
             await openSettlementModal(false, false, 'first');
+            if (settleTimer) clearTimeout(settleTimer);
             if (sessionId !== gameSessionId) return;
             gameState.month = 11;
         } else if (gameState.month === 3) {
             // 下期決算（3月終了時・50%支給／最終年は総合優勝発表）
             const isFinalYear = (gameState.year >= gameState.maxYears);
+            const settleTimer = (_isOnline() && !isFinalYear)
+                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, 6000)
+                : null;
             await openSettlementModal(isFinalYear, false, 'second');
+            if (settleTimer) clearTimeout(settleTimer);
             if (sessionId !== gameSessionId) return;
             if (isFinalYear) { returnToTitle(); return; }
             gameState.year++;
@@ -1732,7 +1793,11 @@ async function endTurn(sessionId) {
         }
     }
 
-    saveGame();
+    if (_isOnline()) {
+        if (typeof saveOnlineSnapshot === 'function') saveOnlineSnapshot();
+    } else {
+        saveGame();
+    }
     updateHUD();
     await sleep(320);
     beginTurn(sessionId);
