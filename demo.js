@@ -49,11 +49,12 @@ function getDemoEventGroups() {
             ]
         },
         {
-            header: '✨ 突発レアキャラ（子供の天使・ギャンブルマン・ジジ）',
+            header: '✨ 突発レアキャラ（子供の天使・ギャンブルマン・ジジ・NoaH）',
             items: [
                 { id: 'angel',             label: `👼 ${CHAR_NAMES.angel}（1/100・目的地到着カード）`,                    cls: 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-300/60 text-amber-200' },
                 { id: 'gambleman',         label: `🎰 ${CHAR_NAMES.gambleman}（1/80・ルーレット2倍or半分）`,              cls: 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200' },
-                { id: 'jiji',              label: `🏦 ${CHAR_NAMES.jiji}（1/100・10億円贈呈）`,                           cls: 'bg-yellow-500/25 hover:bg-yellow-500/40 border-yellow-400/60 text-yellow-200' }
+                { id: 'jiji',              label: `🏦 ${CHAR_NAMES.jiji}（1/100・10億円贈呈）`,                           cls: 'bg-yellow-500/25 hover:bg-yellow-500/40 border-yellow-400/60 text-yellow-200' },
+                { id: 'noahGet',           label: `⛵ ${CHAR_NAMES.noah}（イベントマス 1/60・ノアの箱船カード）`,         cls: 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-300/60 text-sky-200' }
             ]
         },
         {
@@ -68,6 +69,7 @@ function getDemoEventGroups() {
         {
             header: '🎴 カード発動',
             items: [
+                { id: 'noahBlock',         label: `${CARD_DEFS.noah.icon} ${CARD_DEFS.noah.name}（妨害無効化）`,          cls: 'bg-sky-500/25 hover:bg-sky-500/40 border-sky-300/60 text-sky-200' },
                 { id: 'goalWarp',          label: `${CARD_DEFS.goalwarp.icon} ${CARD_DEFS.goalwarp.name}`,                cls: 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-300/60 text-amber-200' },
                 { id: 'fixedDice',         label: `${CARD_DEFS.fixeddice.icon} ${CARD_DEFS.fixeddice.name}`,              cls: 'bg-rose-500/20 hover:bg-rose-500/35 border-rose-400/50 text-rose-200' },
                 { id: 'hiroSelf',          label: `${CARD_DEFS.hiroshima.icon} ${CARD_DEFS.hiroshima.name}（自分）`,      cls: 'bg-cyan-500/20 hover:bg-cyan-500/35 border-cyan-400/50 text-cyan-200' },
@@ -230,6 +232,14 @@ async function runDemoEvent(demoId) {
         case 'jiji':
             sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1800); cameraShake = 0.75; spawnConfettiBurst(p.pos, 110);
             await showDialogueCutin('eventJiji', { player: p.name, money: formatMoney(100000) }, { theme: 'gold', charType: 'jiji' });
+            break;
+        case 'noahGet':
+            sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1700); spawnConfettiBurst(p.pos, 100);
+            await showDialogueCutin('eventNoahGet', { player: p.name, until: '2年目3月' }, { theme: 'speed', charType: 'noah' });
+            break;
+        case 'noahBlock':
+            sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1500); spawnConfettiBurst(p.pos, 75);
+            await showDialogueCutin('noahBlock', { player: p.name, effect: CARD_DEFS.yk.name, until: '2年目3月' }, { theme: 'speed', charType: 'noah' });
             break;
         case 'kage1':
             sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75;
