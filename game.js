@@ -69,6 +69,137 @@ function getCutinAutoCloseMs(player, cpuMs = 1700) {
 
 /**
  * ==========================================
+ * 1.5 ノアの箱船カード（有効期限・防御・奪取引き継ぎ管理）
+ * ==========================================
+ */
+// 4月始まり（4月=0〜翌3月=11）の通算月番号を返す
+function getGameMonthSerial(year = gameState.year, month = gameState.month) {
+    const offset = (month >= 4) ? (month - 4) : (month + 8);
+    return (year - 1) * 12 + offset;
+}
+
+function formatGameMonthSerial(serial) {
+    const safe = Math.max(0, Number(serial) || 0);
+    const year = Math.floor(safe / 12) + 1;
+    const offset = safe % 12;
+    const month = (offset < 9) ? (offset + 4) : (offset - 8);
+    return `${year}年目${month}月`;
+}
+
+function hasActiveNoah(player) {
+    if (!player || !Array.isArray(player.cards) || !player.cards.includes('noah')) return false;
+    const curSerial = getGameMonthSerial();
+    const expiries = Array.isArray(player.noahExpiries) ? player.noahExpiries : [];
+    if (expiries.length === 0) return true;
+    return expiries.some(exp => exp > curSerial);
+}
+
+function getNoahUntilLabel(player) {
+    const curSerial = getGameMonthSerial();
+    const expiries = (player && Array.isArray(player.noahExpiries)) ? player.noahExpiries : [];
+    const valid = expiries.filter(exp => exp > curSerial);
+    const maxExp = valid.length > 0 ? Math.max(...valid) : (curSerial + 12);
+    return formatGameMonthSerial(maxExp - 1);
+}
+
+function grantNoahCard(player, expireSerial = getGameMonthSerial() + 12) {
+    if (!player) return expireSerial;
+    if (!Array.isArray(player.cards)) player.cards = [];
+    if (!Array.isArray(player.noahExpiries)) player.noahExpiries = [];
+    player.cards.push('noah');
+    player.noahExpiries.push(expireSerial);
+    return expireSerial;
+}
+
+// カード移動（ノアの箱船カードが奪われた場合、最初に拾った月から1年間の有効期限をそのまま引き継ぐ）
+function transferCardWithMeta(fromPlayer, cardIdx, toPlayer) {
+    const cid = fromPlayer.cards[cardIdx];
+    let noahPos = -1;
+    if (cid === 'noah') {
+        noahPos = 0;
+        for (let i = 0; i < cardIdx; i++) {
+            if (fromPlayer.cards[i] === 'noah') noahPos++;
+        }
+    }
+    fromPlayer.cards.splice(cardIdx, 1);
+
+    if (cid === 'noah') {
+        if (!Array.isArray(fromPlayer.noahExpiries)) fromPlayer.noahExpiries = [];
+        const carriedExpiry = (noahPos >= 0 && noahPos < fromPlayer.noahExpiries.length)
+            ? fromPlayer.noahExpiries.splice(noahPos, 1)[0]
+            : (getGameMonthSerial() + 12);
+        if (toPlayer) {
+            grantNoahCard(toPlayer, carriedExpiry);
+        }
+    } else if (toPlayer) {
+        toPlayer.cards.push(cid);
+    }
+    return cid;
+}
+
+// 有効期限（最初の取得月から1年間）を過ぎたノアの箱船カードを自動消去
+function cleanupExpiredNoahCards() {
+    if (!gameState.running) return;
+    const curSerial = getGameMonthSerial();
+    const expiredPlayers = [];
+
+    gameState.players.forEach(p => {
+        if (!Array.isArray(p.cards) || !p.cards.includes('noah')) return;
+        if (!Array.isArray(p.noahExpiries)) p.noahExpiries = [];
+
+        const newCards = [];
+        const newExpiries = [];
+        let noahIdx = 0;
+        let removed = false;
+
+        for (let i = 0; i < p.cards.length; i++) {
+            const cid = p.cards[i];
+            if (cid === 'noah') {
+                const exp = (noahIdx < p.noahExpiries.length)
+                    ? p.noahExpiries[noahIdx]
+                    : (curSerial + 1);
+                noahIdx++;
+                if (exp > curSerial) {
+                    newCards.push('noah');
+                    newExpiries.push(exp);
+                } else {
+                    removed = true;
+                }
+            } else {
+                newCards.push(cid);
+            }
+        }
+
+        p.cards = newCards;
+        p.noahExpiries = newExpiries;
+        if (removed) expiredPlayers.push(p.name);
+    });
+
+    if (expiredPlayers.length > 0) {
+        updateHUD();
+        showToast(`⛵ ${expiredPlayers.join('・')} のノアの箱船カードは1年の有効期限が切れ、天へ還りました`, 5500);
+    }
+}
+
+async function showNoahBlockCutin(defender, effectName, actorPlayer = null) {
+    sfx.fanfare();
+    triggerFlash();
+    triggerSpeedLines(false, 1500);
+    spawnConfettiBurst(defender.pos, 75);
+    const cutinPlayer = (actorPlayer && actorPlayer.isCpu) ? actorPlayer : defender;
+    await showDialogueCutin('noahBlock', {
+        player: defender.name,
+        effect: effectName,
+        until: getNoahUntilLabel(defender)
+    }, {
+        theme: 'speed',
+        charType: 'noah',
+        autoCloseMs: getCutinAutoCloseMs(cutinPlayer, 1800)
+    });
+}
+
+/**
+ * ==========================================
  * 2. 3D西太郎/ヤンソン外観・盤面ユーティリティ・セーブ/ロード
  * ==========================================
  */
@@ -246,6 +377,7 @@ function saveGame() {
                 prevPos: p.prevPos,
                 money: p.money,
                 cards: [...p.cards],
+                noahExpiries: Array.isArray(p.noahExpiries) ? [...p.noahExpiries] : [],
                 skipTurns: p.skipTurns || 0
             })),
             properties: gameState.properties
@@ -294,6 +426,7 @@ function startNewGame() {
             prevPos: -1,
             money: 10000,
             cards: ['express'],
+            noahExpiries: [],
             skipTurns: 0,
             kartObj: null
         };
@@ -361,6 +494,7 @@ function continueSavedGame() {
                 pos: safePos,
                 prevPos: safePrev,
                 cards: Array.isArray(p.cards) ? [...p.cards] : [],
+                noahExpiries: Array.isArray(p.noahExpiries) ? [...p.noahExpiries] : [],
                 skipTurns: p.skipTurns || 0,
                 index: idx,
                 kartObj: null
@@ -387,6 +521,7 @@ function continueSavedGame() {
         document.getElementById('start-screen').classList.add('hidden');
         document.getElementById('game-hud').classList.remove('hidden');
 
+        cleanupExpiredNoahCards();
         updateHUD();
         beginTurn(gameSessionId);
     } catch (e) {
@@ -425,6 +560,7 @@ function returnToTitle() {
  */
 async function beginTurn(sessionId) {
     if (sessionId !== gameSessionId || !gameState.running) return;
+    cleanupExpiredNoahCards();
     const player = gameState.players[gameState.turnIndex];
     if (!player) return;
     isPlayerInputReady = false;
@@ -614,6 +750,10 @@ async function checkBonbyCrossing(player, nodeIdx, sessionId) {
     // ケース1：自分が憑依中 → すれ違った相手（複数なら総資産が最も高い相手）へなすりつけ
     if (gameState.bonbyOwnerIndex === player.index) {
         const target = [...othersHere].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
+        if (hasActiveNoah(target)) {
+            await showNoahBlockCutin(target, `${charName}のすれ違いなすりつけ`, player);
+            return;
+        }
         gameState.bonbyOwnerIndex = target.index;
         if (bonby3D) bonby3D.visible = true;
         updateHUD();
@@ -638,6 +778,10 @@ async function checkBonbyCrossing(player, nodeIdx, sessionId) {
     // ケース2：自分は非憑依だが、憑依中の相手とすれ違った → 自分がもらい受け
     const bonbyOwner = othersHere.find(p => p.index === gameState.bonbyOwnerIndex);
     if (bonbyOwner) {
+        if (hasActiveNoah(player)) {
+            await showNoahBlockCutin(player, `${charName}のすれ違い憑依`, player);
+            return;
+        }
         gameState.bonbyOwnerIndex = player.index;
         if (bonby3D) bonby3D.visible = true;
         updateHUD();
@@ -711,6 +855,26 @@ async function movePlayerAlongPath(player, path, sessionId) {
 
 async function triggerOrangeEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
+
+    // 1/60の確率で NoaH 降臨：ノアの箱船カードを取得（最初に拾った月から1年間有効）
+    if (_rand() < (1 / 60)) {
+        const expireSerial = grantNoahCard(player, getGameMonthSerial() + 12);
+        updateHUD();
+        sfx.fanfare();
+        triggerFlash();
+        triggerSpeedLines(false, 1700);
+        spawnConfettiBurst(player.pos, 100);
+        await showDialogueCutin('eventNoahGet', {
+            player: player.name,
+            until: formatGameMonthSerial(expireSerial - 1)
+        }, {
+            theme: 'speed',
+            charType: 'noah',
+            autoCloseMs: getCutinAutoCloseMs(player, 1900)
+        });
+        return;
+    }
+
     const pick = Math.floor(_rand() * 5);
 
     if (pick === 0) {
@@ -723,6 +887,10 @@ async function triggerOrangeEvent(player, sessionId) {
         sfx.step();
         await showDialogueCutin('eventMatiaMeow', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1400) });
     } else if (pick === 3) {
+        if (hasActiveNoah(player)) {
+            await showNoahBlockCutin(player, `${CHAR_NAMES.matia}の追徴課税`, player);
+            return;
+        }
         const tax = player.money > 0 ? Math.floor(player.money * 0.25) : 0;
         if (tax > 0) {
             player.money -= tax;
@@ -747,6 +915,12 @@ async function triggerKageEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
     const pick = Math.floor(_rand() * 4);
     const autoMs = getCutinAutoCloseMs(player, 1800);
+
+    if (hasActiveNoah(player)) {
+        const kageName = CHAR_NAMES[`kage${pick + 1}`] || '影';
+        await showNoahBlockCutin(player, `${kageName}の妨害`, player);
+        return;
+    }
 
     if (pick === 0) {
         // 影1：鹿児島へ強制ワープ（ワープ先での物件購入はなし）
@@ -787,6 +961,7 @@ async function triggerKageEvent(player, sessionId) {
         const lostCount = player.cards.length;
         if (lostCount > 0) {
             player.cards = [];
+            player.noahExpiries = [];
             updateHUD();
             sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1700); cameraShake = 0.8;
             await showDialogueCutin('kage4', { player: player.name, count: lostCount }, {
@@ -907,16 +1082,21 @@ async function resolveArrival(player, sessionId, fromDice = false) {
                 if (d > maxDist) { maxDist = d; farthestIdx = idx; }
             });
             if (farthestIdx >= 0) {
-                gameState.bonbyOwnerIndex = farthestIdx;
-                gameState.bonbyMonths = 0;
-                gameState.bonbyIsKing = false;
-                updateBonby3DAppearance(false);
-                if (bonby3D) bonby3D.visible = true;
                 const victim = gameState.players[farthestIdx];
-                sfx.danger(); triggerSpeedLines(true, 1200); updateHUD();
+                if (hasActiveNoah(victim)) {
+                    await showNoahBlockCutin(victim, `${CHAR_NAMES.bonby}の憑依`, player);
+                    if (sessionId !== gameSessionId) return;
+                } else {
+                    gameState.bonbyOwnerIndex = farthestIdx;
+                    gameState.bonbyMonths = 0;
+                    gameState.bonbyIsKing = false;
+                    updateBonby3DAppearance(false);
+                    if (bonby3D) bonby3D.visible = true;
+                    sfx.danger(); triggerSpeedLines(true, 1200); updateHUD();
 
-                await showDialogueCutin('bonbyAttach', { target: victim.name }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-                if (sessionId !== gameSessionId) return;
+                    await showDialogueCutin('bonbyAttach', { target: victim.name }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+                    if (sessionId !== gameSessionId) return;
+                }
             }
         }
 
@@ -1007,6 +1187,18 @@ async function triggerBonbyMischief(player, sessionId) {
     const autoMs = getCutinAutoCloseMs(player, 1600);
     const pick = Math.floor(_rand() * 10);
 
+    // マイナス悪さ（0:現金没収・1:カード没収・2:物件没収・3:強制遠回り）はノアの箱船カードで完全防御
+    if (pick <= 3 && hasActiveNoah(player)) {
+        const effectLabels = [
+            `${charName}の現金没収`,
+            `${charName}のカード没収`,
+            `${charName}の物件没収`,
+            `${charName}の強制ワープ`
+        ];
+        await showNoahBlockCutin(player, effectLabels[pick], player);
+        return;
+    }
+
     if (pick === 0) {
         const ratePct = isKing ? 50 : 25;
         const loss = player.money > 0 ? Math.floor(player.money * (ratePct / 100)) : 0;
@@ -1024,7 +1216,7 @@ async function triggerBonbyMischief(player, sessionId) {
         for (let k = 0; k < power; k++) {
             if (player.cards.length === 0) break;
             const rIdx = Math.floor(_rand() * player.cards.length);
-            const cid = player.cards.splice(rIdx, 1)[0];
+            const cid = transferCardWithMeta(player, rIdx, null);
             lostNames.push(CARD_DEFS[cid] ? CARD_DEFS[cid].name : cid);
         }
         updateHUD();
@@ -1119,9 +1311,13 @@ async function triggerBonbyMischief(player, sessionId) {
             const stolenNames = [];
             for (let k = 0; k < power; k++) {
                 if (target.cards.length === 0 || player.cards.length >= 8) break;
-                const rIdx = Math.floor(_rand() * target.cards.length);
-                const cid = target.cards.splice(rIdx, 1)[0];
-                player.cards.push(cid);
+                // 相手がノア所持中なら、ノアの箱船カード自体のみ奪取対象（期限を引き継ぐ）
+                let rIdx = Math.floor(_rand() * target.cards.length);
+                if (hasActiveNoah(target)) {
+                    const noahIdx = target.cards.indexOf('noah');
+                    if (noahIdx >= 0) rIdx = noahIdx;
+                }
+                const cid = transferCardWithMeta(target, rIdx, player);
                 stolenNames.push(CARD_DEFS[cid] ? CARD_DEFS[cid].name : cid);
             }
             updateHUD(); sfx.fanfare(); triggerFlash(); spawnConfettiBurst(player.pos, 55);
@@ -1178,6 +1374,12 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
     const cid = player.cards[cardIdx];
     const def = CARD_DEFS[cid];
     if (!def) return;
+
+    // 自動発動（パッシブ）カードは手動使用不可
+    if (def.passive) {
+        showToast(`${def.icon} ${def.name}は所持しているだけで自動発動します！（${getNoahUntilLabel(player)}まで有効）`, 5500);
+        return;
+    }
 
     // 目的地到着カード（現在の目的地へ即ワープ＆ゴール）
     if (def.goalWarp) {
@@ -1250,7 +1452,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
     }
 
     if (def.type === 'attack') {
-        // YKカード：対象選択なしで即発動（他全員の現金・カード・物件＋憑依キャラを無に帰す）
+        // YKカード：対象選択なしで即発動（ノアの箱船カード所持者は完全防御）
         if (cid === 'yk') {
             if (gameState.players.length < 2) {
                 showToast(`${def.icon} 対象にできる他のプレイヤーがいません！`, 6000);
@@ -1266,15 +1468,29 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             isPlayerInputReady = false;
             player.cards.splice(cardIdx, 1);
 
+            const protectedPlayers = [];
+            const protectedIndexSet = new Set();
+
             gameState.players.forEach(other => {
                 if (other.index === player.index) return;
+                if (hasActiveNoah(other)) {
+                    protectedPlayers.push(other);
+                    protectedIndexSet.add(other.index);
+                    return;
+                }
                 other.money = 0;
                 other.cards = [];
+                other.noahExpiries = [];
             });
 
             Object.values(gameState.properties).forEach(list => {
                 list.forEach(item => {
-                    if (item.ownerIndex !== null && item.ownerIndex !== undefined && item.ownerIndex !== player.index) {
+                    if (
+                        item.ownerIndex !== null &&
+                        item.ownerIndex !== undefined &&
+                        item.ownerIndex !== player.index &&
+                        !protectedIndexSet.has(item.ownerIndex)
+                    ) {
                         item.ownerIndex = null;
                     }
                 });
@@ -1299,8 +1515,13 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                 charType: 'homunculus',
                 autoCloseMs: getCutinAutoCloseMs(player, 2200)
             });
-
             if (sessionId !== gameSessionId) return;
+
+            for (const prot of protectedPlayers) {
+                await showNoahBlockCutin(prot, def.name, player);
+                if (sessionId !== gameSessionId) return;
+            }
+
             await endTurn(sessionId);
             return;
         }
@@ -1327,14 +1548,21 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
 
             isPlayerInputReady = false;
             player.cards.splice(cardIdx, 1);
-            const stolenCid = target.cards.splice(selection.cardIndex, 1)[0];
-            player.cards.push(stolenCid);
-            updateHUD();
 
-            sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6; spawnConfettiBurst(player.pos, 65);
-            await showDialogueCutin('cardStealCard', {
-                player: player.name, target: target.name, card: CARD_DEFS[stolenCid] ? CARD_DEFS[stolenCid].name : stolenCid
-            }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+            const targetCid = target.cards[selection.cardIndex];
+            // ノアの箱船カード自体を奪う場合のみ成立（有効期限を引き継ぐ）。それ以外のカード強奪は防御される。
+            if (targetCid !== 'noah' && hasActiveNoah(target)) {
+                updateHUD();
+                await showNoahBlockCutin(target, def.name, player);
+            } else {
+                const stolenCid = transferCardWithMeta(target, selection.cardIndex, player);
+                updateHUD();
+
+                sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6; spawnConfettiBurst(player.pos, 65);
+                await showDialogueCutin('cardStealCard', {
+                    player: player.name, target: target.name, card: CARD_DEFS[stolenCid] ? CARD_DEFS[stolenCid].name : stolenCid
+                }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+            }
 
             if (sessionId !== gameSessionId) return;
             if (gameState.bonbyOwnerIndex === player.index) {
@@ -1387,6 +1615,18 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             isPlayerInputReady = false;
             player.cards.splice(cardIdx, 1);
 
+            if (hasActiveNoah(target)) {
+                updateHUD();
+                await showNoahBlockCutin(target, def.name, player);
+                if (sessionId !== gameSessionId) return;
+                if (gameState.bonbyOwnerIndex === player.index) {
+                    await triggerBonbyMischief(player, sessionId);
+                    if (sessionId !== gameSessionId) return;
+                }
+                await endTurn(sessionId);
+                return;
+            }
+
             const chosen = topCandidates[Math.floor(_rand() * topCandidates.length)];
             const cityProps = gameState.properties[chosen.cityId] || [];
             const wasMonopoly = cityProps.length > 0 && cityProps.every(p => p.ownerIndex === player.index);
@@ -1433,39 +1673,51 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
         const targetCol = KART_COLORS.find(c => c.id === target.colorId) || KART_COLORS[0];
 
         if (cid === 'hiroshima') {
-            const prevPos = target.pos;
-            const hiroshimaIdx = cityMap['hiroshima'].nodeIndex;
-            target.pos = hiroshimaIdx; target.prevPos = -1;
-            updateKartPositionsOnSameTile(); checkBorderCrossing(target, prevPos, hiroshimaIdx);
-            sfx.boost(); triggerFlash(); triggerSpeedLines(false, 1600); cameraShake = 0.65; spawnConfettiBurst(hiroshimaIdx, 70); updateHUD();
-
             const isSelf = (target.index === player.index);
-            await showDialogueCutin(isSelf ? 'cardHiroshimaSelf' : 'cardHiroshimaOther', {
-                player: player.name, target: target.name
-            }, { theme: 'speed', charType: isSelf ? 'guide' : 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-        } else if (cid === 'steal') {
-            const stealAmt = target.money > 0 ? Math.floor(target.money * 0.25) : 0;
-            if (stealAmt > 0) {
-                target.money -= stealAmt; player.money += stealAmt;
-                sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6;
-                spawnConfettiBurst(player.pos, 65); showFloatingMoney(stealAmt); updateHUD();
-                await showDialogueCutin('cardStealSuccess', {
-                    player: player.name, target: target.name, money: formatMoney(stealAmt)
-                }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+            if (!isSelf && hasActiveNoah(target)) {
+                await showNoahBlockCutin(target, def.name, player);
             } else {
-                sfx.bad();
-                await showDialogueCutin('cardStealFail', {
+                const prevPos = target.pos;
+                const hiroshimaIdx = cityMap['hiroshima'].nodeIndex;
+                target.pos = hiroshimaIdx; target.prevPos = -1;
+                updateKartPositionsOnSameTile(); checkBorderCrossing(target, prevPos, hiroshimaIdx);
+                sfx.boost(); triggerFlash(); triggerSpeedLines(false, 1600); cameraShake = 0.65; spawnConfettiBurst(hiroshimaIdx, 70); updateHUD();
+
+                await showDialogueCutin(isSelf ? 'cardHiroshimaSelf' : 'cardHiroshimaOther', {
                     player: player.name, target: target.name
-                }, { theme: 'danger', charType: 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1600) });
+                }, { theme: 'speed', charType: isSelf ? 'guide' : 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+            }
+        } else if (cid === 'steal') {
+            if (hasActiveNoah(target)) {
+                await showNoahBlockCutin(target, def.name, player);
+            } else {
+                const stealAmt = target.money > 0 ? Math.floor(target.money * 0.25) : 0;
+                if (stealAmt > 0) {
+                    target.money -= stealAmt; player.money += stealAmt;
+                    sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6;
+                    spawnConfettiBurst(player.pos, 65); showFloatingMoney(stealAmt); updateHUD();
+                    await showDialogueCutin('cardStealSuccess', {
+                        player: player.name, target: target.name, money: formatMoney(stealAmt)
+                    }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+                } else {
+                    sfx.bad();
+                    await showDialogueCutin('cardStealFail', {
+                        player: player.name, target: target.name
+                    }, { theme: 'danger', charType: 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1600) });
+                }
             }
         } else if (cid === 'passbonby') {
-            const prevCharName = gameState.bonbyIsKing ? CHAR_NAMES.king : CHAR_NAMES.bonby;
-            gameState.bonbyOwnerIndex = target.index; gameState.bonbyMonths = 0; gameState.bonbyIsKing = false;
-            updateBonby3DAppearance(false); if (bonby3D) bonby3D.visible = true;
-            sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75; updateHUD();
-            await showDialogueCutin('cardPassBonby', {
-                player: player.name, target: target.name, char: prevCharName
-            }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+            if (hasActiveNoah(target)) {
+                await showNoahBlockCutin(target, def.name, player);
+            } else {
+                const prevCharName = gameState.bonbyIsKing ? CHAR_NAMES.king : CHAR_NAMES.bonby;
+                gameState.bonbyOwnerIndex = target.index; gameState.bonbyMonths = 0; gameState.bonbyIsKing = false;
+                updateBonby3DAppearance(false); if (bonby3D) bonby3D.visible = true;
+                sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75; updateHUD();
+                await showDialogueCutin('cardPassBonby', {
+                    player: player.name, target: target.name, char: prevCharName
+                }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+            }
         }
 
         if (sessionId !== gameSessionId) return;
@@ -1572,6 +1824,7 @@ async function runCpuTurn(player, sessionId) {
     const distToGoal = gameState.goalDistMap ? gameState.goalDistMap[player.pos] : 99;
     const curNode = nodes[player.pos];
     const others = gameState.players.filter(p => p.index !== player.index);
+    const vulnerableOthers = others.filter(p => !hasActiveNoah(p));
 
     // 目的地到着カード：所持していれば最優先で発動して即ゴール
     const goalWarpIdx = player.cards.indexOf('goalwarp');
@@ -1602,33 +1855,33 @@ async function runCpuTurn(player, sessionId) {
     }
 
     if (player.cards.length > 0 && others.length > 0) {
-        // YKカード：自分が1位でない時に発動
+        // YKカード：防御されていない他プレイヤーを含め自分が1位でない時に発動
         const ykIdx = player.cards.indexOf('yk');
-        if (ykIdx >= 0) {
+        if (ykIdx >= 0 && vulnerableOthers.length > 0) {
             const myAssets = calcPlayerAssets(player.index);
-            const maxOtherAssets = Math.max(...others.map(o => calcPlayerAssets(o.index)));
+            const maxOtherAssets = Math.max(...vulnerableOthers.map(o => calcPlayerAssets(o.index)));
             if (myAssets < maxOtherAssets) {
                 await useCard(player, ykIdx, sessionId);
                 return;
             }
         }
 
-        // なすりつけカード
+        // なすりつけカード（ノア所持者は避ける）
         const passIdx = player.cards.indexOf('passbonby');
-        if (passIdx >= 0 && gameState.bonbyOwnerIndex === player.index) {
+        if (passIdx >= 0 && gameState.bonbyOwnerIndex === player.index && vulnerableOthers.length > 0) {
             if (Math.random() < (player.cpuLevel === 'weak' ? 0.6 : 0.95)) {
-                const target = [...others].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
+                const target = [...vulnerableOthers].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
                 await useCard(player, passIdx, sessionId, target.index);
                 return;
             }
         }
 
-        // 物件強奪カード：最も高額な物件を持つ他プレイヤーを狙う
+        // 物件強奪カード：ノア未所持で最も高額な物件を持つ他プレイヤーを狙う
         const propStealIdx = player.cards.indexOf('propsteal');
-        if (propStealIdx >= 0) {
+        if (propStealIdx >= 0 && vulnerableOthers.length > 0) {
             let bestTargetIdx = -1;
             let bestPrice = -1;
-            others.forEach(t => {
+            vulnerableOthers.forEach(t => {
                 const tops = getTopPropertyCandidates(t.index);
                 if (tops.length > 0 && tops[0].item.price > bestPrice) {
                     bestPrice = tops[0].item.price;
@@ -1642,17 +1895,19 @@ async function runCpuTurn(player, sessionId) {
             }
         }
 
-        // カード強奪カード
+        // カード強奪カード（ノア所持者からはノア自体のみ狙う）
         const cardStealIdx = player.cards.indexOf('cardsteal');
         if (cardStealIdx >= 0) {
             const priority = {
-                goalwarp: 130, yk: 120, rocket: 100, propsteal: 90, fixeddice: 88, linear: 85, steal: 80, cardsteal: 75, shinkansen: 70,
+                noah: 140, goalwarp: 130, yk: 120, rocket: 100, propsteal: 90, fixeddice: 88, linear: 85, steal: 80, cardsteal: 75, shinkansen: 70,
                 passbonby: gameState.bonbyOwnerIndex === player.index ? 95 : 40,
                 hiroshima: 60, bullet: 50, express: 35
             };
             let bestPick = null, bestVal = -1;
             others.forEach(t => {
+                const protectedByNoah = hasActiveNoah(t);
                 t.cards.forEach((cid, cIdx) => {
+                    if (protectedByNoah && cid !== 'noah') return;
                     const val = priority[cid] || 20;
                     if (val > bestVal) { bestVal = val; bestPick = { targetIndex: t.index, cardIndex: cIdx }; }
                 });
@@ -1665,10 +1920,10 @@ async function runCpuTurn(player, sessionId) {
             }
         }
 
-        // 現金強奪カード
+        // 現金強奪カード（ノア未所持者が対象）
         const stealIdx = player.cards.indexOf('steal');
-        if (stealIdx >= 0) {
-            const richest = [...others].sort((a, b) => b.money - a.money)[0];
+        if (stealIdx >= 0 && vulnerableOthers.length > 0) {
+            const richest = [...vulnerableOthers].sort((a, b) => b.money - a.money)[0];
             const threshold = player.cpuLevel === 'strong' ? 4000 : 2500;
             const useChance = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.6 : 0.35);
             if (richest && richest.money >= threshold && Math.random() < useChance) {
@@ -1677,11 +1932,11 @@ async function runCpuTurn(player, sessionId) {
             }
         }
 
-        // 広島異動カード
+        // 広島異動カード（ノア未所持者が対象）
         const hiroIdx = player.cards.indexOf('hiroshima');
-        if (hiroIdx >= 0 && gameState.goalDistMap) {
+        if (hiroIdx >= 0 && gameState.goalDistMap && vulnerableOthers.length > 0) {
             const hiroDist = gameState.goalDistMap[cityMap['hiroshima'].nodeIndex];
-            const closestRival = [...others].sort((a, b) => gameState.goalDistMap[a.pos] - gameState.goalDistMap[b.pos])[0];
+            const closestRival = [...vulnerableOthers].sort((a, b) => gameState.goalDistMap[a.pos] - gameState.goalDistMap[b.pos])[0];
             const rivalDist = closestRival ? gameState.goalDistMap[closestRival.pos] : 999;
             const useChance = player.cpuLevel === 'strong' ? 0.8 : (player.cpuLevel === 'normal' ? 0.55 : 0.3);
             if (closestRival && rivalDist < 14 && hiroDist > rivalDist + 8 && Math.random() < useChance) {
@@ -1748,9 +2003,9 @@ function chooseCpuRoute(player, reachableMap, goalNodeIdx) {
                 if (othersHere.length === 0) continue;
                 if (simOwner === player.index) {
                     const target = [...othersHere].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
-                    simOwner = target.index;
+                    if (!hasActiveNoah(target)) simOwner = target.index;
                 } else if (othersHere.some(p => p.index === simOwner)) {
-                    simOwner = player.index;
+                    if (!hasActiveNoah(player)) simOwner = player.index;
                 }
             }
             if (gameState.bonbyOwnerIndex === player.index && simOwner !== player.index) {
@@ -1796,6 +2051,7 @@ async function endTurn(sessionId) {
         } else {
             gameState.month = (gameState.month % 12) + 1;
         }
+        cleanupExpiredNoahCards();
     }
 
     if (_isOnline()) {
@@ -1939,7 +2195,11 @@ function bindUIEvents() {
                 const def = CARD_DEFS[cid];
                 if (!def) return;
                 let canUse = true, disableReason = '';
-                if (cid === 'passbonby' && gameState.bonbyOwnerIndex !== player.index) {
+                const isPassive = !!def.passive;
+                if (isPassive) {
+                    canUse = false;
+                    disableReason = `※所持中自動発動（${getNoahUntilLabel(player)}まで有効）`;
+                } else if (cid === 'passbonby' && gameState.bonbyOwnerIndex !== player.index) {
                     canUse = false; disableReason = `※${CHAR_NAMES.bonby}・${CHAR_NAMES.king}憑依中のみ使用可`;
                 } else if (cid === 'cardsteal' && !othersHaveCards) {
                     canUse = false; disableReason = '※カードを持つ他プレイヤーが必要';
@@ -1950,23 +2210,30 @@ function bindUIEvents() {
                 }
 
                 const isAttack = (def.type === 'attack');
+                const badgeCls = isPassive
+                    ? 'bg-sky-400/25 text-sky-200 border border-sky-300/60'
+                    : (isAttack
+                        ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50'
+                        : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50'));
+                const badgeTxt = isPassive ? '自動防御' : (isAttack ? '妨害・特殊' : (def.goalWarp ? '激レア移動' : '移動系'));
+
                 const row = document.createElement('div');
                 row.className = 'bg-slate-800 border border-slate-700 rounded-2xl p-3 flex items-center justify-between gap-2';
                 row.innerHTML = `
                     <div>
                         <div class="flex items-center gap-1.5 font-black text-sm text-white">
                             <span>${def.icon} ${def.name}</span>
-                            <span class="px-1.5 py-0.5 rounded-md text-[10px] font-black ${isAttack ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50' : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50')}">${isAttack ? '妨害・特殊' : (def.goalWarp ? '激レア移動' : '移動系')}</span>
+                            <span class="px-1.5 py-0.5 rounded-md text-[10px] font-black ${badgeCls}">${badgeTxt}</span>
                         </div>
                         <div class="text-xs text-slate-300 mt-0.5">${def.desc}</div>
-                        ${disableReason ? `<div class="text-[11px] font-bold text-amber-300 mt-0.5">${disableReason}</div>` : ''}
+                        ${disableReason ? `<div class="text-[11px] font-bold ${isPassive ? 'text-sky-300' : 'text-amber-300'} mt-0.5">${disableReason}</div>` : ''}
                     </div>
                 `;
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.disabled = !canUse;
-                btn.className = `game-btn px-3.5 py-1.5 rounded-xl font-black text-xs shrink-0 ${isAttack ? 'bg-rose-500 text-white' : (def.goalWarp ? 'bg-amber-400 text-slate-950' : 'bg-cyan-400 text-slate-950')}`;
-                btn.textContent = '使う';
+                btn.className = `game-btn px-3.5 py-1.5 rounded-xl font-black text-xs shrink-0 ${isPassive ? 'bg-sky-500/40 text-sky-100' : (isAttack ? 'bg-rose-500 text-white' : (def.goalWarp ? 'bg-amber-400 text-slate-950' : 'bg-cyan-400 text-slate-950'))}`;
+                btn.textContent = isPassive ? '発動中' : '使う';
                 btn.onclick = () => { modal.classList.add('hidden'); useCard(player, idx, gameSessionId); };
                 row.appendChild(btn);
                 list.appendChild(row);
