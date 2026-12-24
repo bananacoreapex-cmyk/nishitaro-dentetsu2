@@ -564,6 +564,7 @@ function saveOnlineSnapshot() {
             prevPos: p.prevPos,
             money: p.money,
             cards: Array.isArray(p.cards) ? [...p.cards] : [],
+            noahExpiries: Array.isArray(p.noahExpiries) ? [...p.noahExpiries] : [],
             skipTurns: p.skipTurns || 0
         })),
         properties: gameState.properties
@@ -618,6 +619,9 @@ async function restoreFromOnlineSnapshot(snap) {
         const safeCards = Array.isArray(p.cards)
             ? [...p.cards]
             : (p.cards && typeof p.cards === 'object' ? Object.values(p.cards) : []);
+        const safeNoahExpiries = Array.isArray(p.noahExpiries)
+            ? p.noahExpiries.map(Number)
+            : (p.noahExpiries && typeof p.noahExpiries === 'object' ? Object.values(p.noahExpiries).map(Number) : []);
         const obj = {
             name: p.name || DEFAULT_NAMES[idx],
             isCpu: !!p.isCpu,
@@ -627,6 +631,7 @@ async function restoreFromOnlineSnapshot(snap) {
             prevPos: (p.prevPos !== undefined) ? Number(p.prevPos) : -1,
             money: Number(p.money) || 0,
             cards: safeCards,
+            noahExpiries: safeNoahExpiries,
             skipTurns: Number(p.skipTurns) || 0,
             index: idx,
             kartObj: null
@@ -651,6 +656,7 @@ async function restoreFromOnlineSnapshot(snap) {
     if (lobbyModal) lobbyModal.classList.add('hidden');
     document.getElementById('game-hud').classList.remove('hidden');
 
+    if (typeof cleanupExpiredNoahCards === 'function') cleanupExpiredNoahCards();
     syncOnlinePlayersConnectionState();
     updateHUD();
     showToast('🔄 最新の盤面データを復元しました！', 4000);
@@ -830,6 +836,7 @@ function startOnlineGameFromAction(action) {
             prevPos: -1,
             money: 10000,
             cards: ['express'],
+            noahExpiries: [],
             skipTurns: 0,
             kartObj: null
         };
