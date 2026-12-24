@@ -26,7 +26,8 @@ const CHAR_NAMES = {
     kage4:      'まいまい',
     angel:      '留目さん',
     gambleman:  '萱野',
-    jiji:       'ジジ'
+    jiji:       'ジジ',
+    noah:       'NoaH'
 };
 
 // 初期プレイヤー名（人間プレイヤー用・最大6名分）
@@ -64,7 +65,8 @@ const CARD_DEFS = {
     cardsteal:  { id: 'cardsteal',  type: 'attack', name: 'カード強奪カード',       icon: '🃏', dice: 0,  desc: '他プレイヤーの所持カードから好きな1枚を奪い取る！' },
     passbonby:  { id: 'passbonby',  type: 'attack', name: 'なすりつけカード',       icon: '😈', dice: 0,  desc: `自分に憑いた${CHAR_NAMES.bonby}・${CHAR_NAMES.king}を指定プレイヤーへなすりつける！` },
     propsteal:  { id: 'propsteal',  type: 'attack', name: '物件強奪カード',         icon: '🏢', dice: 0,  desc: '指定プレイヤーの最も高額な物件を1件、無償で奪い取る！' },
-    yk:         { id: 'yk',         type: 'attack', name: '倉田カード',               icon: '☄️', dice: 0,  desc: `自分以外の全員の所持金・カード・物件と${CHAR_NAMES.bonby}・${CHAR_NAMES.king}をすべて無に帰す！` }
+    yk:         { id: 'yk',         type: 'attack', name: '倉田ゆーすけカード',               icon: '☄️', dice: 0,  desc: `自分以外の全員の所持金・カード・物件と${CHAR_NAMES.bonby}・${CHAR_NAMES.king}をすべて無に帰す！` },
+   noah:       { id: 'noah',       type: 'passive', name: 'ノアの箱船カード', icon: '⛵', dice: 0, passive: true, desc: `取得から1年間、あらゆる妨害を跳ね返す！（${CHAR_NAMES.noah}限定・自動発動）` }
 };
 
 // 各種イベントのタイトル・説明文・吹き出し台詞
@@ -367,6 +369,19 @@ const DIALOGUES = {
         title:  `🏦 ${CHAR_NAMES.jiji} 出現!!`,
         desc:   `${CHAR_NAMES.jiji}の巨大金庫が開いた！ {player} はなんと {money} を贈呈された!!`,
         speech: 'なんで俺が出さな、あかんねん！'
+    },
+    // ===== NoaH（イベントマス 1/60：ノアの箱船カード取得＆妨害無効化発動） =====
+    eventNoahGet: {
+        badge:  'DIVINE ARK ・ 1/60',
+        title:  `⛵ ${CHAR_NAMES.noah} 降臨!!`,
+        desc:   `${CHAR_NAMES.noah}が祝福のラッパを吹いた！ {player} は「${CARD_DEFS.noah.icon} ${CARD_DEFS.noah.name}」を授かった!!（{until}まで有効）`,
+        speech: 'すべての攻撃を跳ね返す！'
+    },
+    noahBlock: {
+        badge:  'DIVINE BARRIER ・ NOAH',
+        title:  `⛵ ${CARD_DEFS.noah.name} 発動!!`,
+        desc:   `${CHAR_NAMES.noah}の聖なる結界が「{effect}」を完全に跳ね返した!!（{until}まで有効）`,
+        speech: 'すべての攻撃を跳ね返す！'
     }
 };
 
@@ -1173,6 +1188,89 @@ const LAYER_Y = {
  * ==========================================
  */
 function getCharacterSVG(type, suitColor = '#00f0ff') {
+if (type === 'noah') {
+        // NoaH：NoaH.jpg があれば優先表示、ない場合はラッパを吹く天使の美少女SVGを表示
+        return `
+        <div class="w-full h-full flex items-end justify-center">
+            <img src="NoaH.jpg" alt="" class="w-full h-full max-w-[168px] max-h-[168px] object-cover object-top rounded-full border-4 border-sky-300 bg-slate-950 shadow-[0_6px_22px_rgba(56,189,248,0.85)]" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='block';" />
+            <div style="display:none;" class="w-full h-full">
+                <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_20px_rgba(56,189,248,0.85)]">
+                    <defs>
+                        <radialGradient id="noahAura" cx="50%" cy="48%" r="50%">
+                            <stop offset="0%" stop-color="#fef08a" stop-opacity="0.55"/>
+                            <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.28"/>
+                            <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+                        </radialGradient>
+                        <linearGradient id="noahHair" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#fef9c3"/>
+                            <stop offset="55%" stop-color="#fde047"/>
+                            <stop offset="100%" stop-color="#f59e0b"/>
+                        </linearGradient>
+                        <linearGradient id="noahWing" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#ffffff"/>
+                            <stop offset="70%" stop-color="#e0f2fe"/>
+                            <stop offset="100%" stop-color="#bae6fd"/>
+                        </linearGradient>
+                        <linearGradient id="noahTrumpet" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="#eab308"/>
+                            <stop offset="55%" stop-color="#fef08a"/>
+                            <stop offset="100%" stop-color="#f59e0b"/>
+                        </linearGradient>
+                    </defs>
+                    <circle cx="88" cy="88" r="82" fill="url(#noahAura)"/>
+                    <path d="M58 104 C28 96 10 72 14 50 C26 56 38 62 48 70 C24 68 12 82 18 98 C30 98 42 98 52 104 C28 106 20 120 28 134 C40 130 50 122 58 114 Z" fill="url(#noahWing)" stroke="#38bdf8" stroke-width="2.6" stroke-linejoin="round"/>
+                    <path d="M112 98 C134 86 150 64 148 44 C138 52 128 58 118 66 C138 64 150 76 146 90 C136 92 126 94 116 98 C134 102 142 114 136 126 C126 124 118 118 110 110 Z" fill="url(#noahWing)" stroke="#38bdf8" stroke-width="2.6" stroke-linejoin="round"/>
+                    <ellipse cx="82" cy="22" rx="28" ry="7.5" fill="none" stroke="#facc15" stroke-width="5"/>
+                    <ellipse cx="82" cy="22" rx="28" ry="7.5" fill="none" stroke="#fef9c3" stroke-width="2"/>
+                    <path d="M46 66 C38 96 36 132 48 164 C66 158 102 158 118 164 C126 132 124 96 116 66 C112 40 98 30 82 30 C64 30 50 42 46 66 Z" fill="url(#noahHair)" stroke="#78350f" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M50 176 C54 134 66 122 84 122 C102 122 114 134 118 176 Z" fill="#ffffff" stroke="#0f172a" stroke-width="3.6" stroke-linejoin="round"/>
+                    <path d="M64 126 Q84 138 104 126 L108 142 Q84 150 60 142 Z" fill="#e0f2fe" stroke="#38bdf8" stroke-width="2.2" stroke-linejoin="round"/>
+                    <circle cx="84" cy="138" r="5" fill="#facc15" stroke="#92400e" stroke-width="1.8"/>
+                    <path d="M68 152 Q84 160 100 152" fill="none" stroke="#facc15" stroke-width="3" stroke-linecap="round"/>
+                    <rect x="76" y="108" width="14" height="16" rx="6" fill="#fde2cc" stroke="#7c2d12" stroke-width="2.4"/>
+                    <path d="M54 76 C54 48 110 48 110 76 C110 102 96 115 82 115 C68 115 54 102 54 76 Z" fill="#fff1e6" stroke="#7c2d12" stroke-width="3.2"/>
+                    <ellipse cx="66" cy="94" rx="7.5" ry="4" fill="#fda4af" opacity="0.55"/>
+                    <ellipse cx="98" cy="94" rx="7.5" ry="4" fill="#fda4af" opacity="0.55"/>
+                    <ellipse cx="70" cy="83" rx="7.2" ry="8.5" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+                    <ellipse cx="71" cy="84" rx="5.2" ry="6.6" fill="#0284c7"/>
+                    <ellipse cx="71" cy="85.5" rx="3.4" ry="4" fill="#38bdf8"/>
+                    <circle cx="71" cy="83.5" r="2.2" fill="#0f172a"/>
+                    <circle cx="68.5" cy="80" r="2.2" fill="#ffffff"/>
+                    <circle cx="73" cy="87" r="1.1" fill="#ffffff"/>
+                    <path d="M62 76 Q70 71 78 76" fill="none" stroke="#1e293b" stroke-width="2.8" stroke-linecap="round"/>
+                    <ellipse cx="95" cy="83" rx="7.2" ry="8.5" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+                    <ellipse cx="94" cy="84" rx="5.2" ry="6.6" fill="#0284c7"/>
+                    <ellipse cx="94" cy="85.5" rx="3.4" ry="4" fill="#38bdf8"/>
+                    <circle cx="94" cy="83.5" r="2.2" fill="#0f172a"/>
+                    <circle cx="91.5" cy="80" r="2.2" fill="#ffffff"/>
+                    <circle cx="96" cy="87" r="1.1" fill="#ffffff"/>
+                    <path d="M87 76 Q95 71 103 76" fill="none" stroke="#1e293b" stroke-width="2.8" stroke-linecap="round"/>
+                    <path d="M63 69 Q70 66 76 69" fill="none" stroke="#92400e" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M89 69 Q95 66 102 69" fill="none" stroke="#92400e" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M50 74 C50 42 66 32 82 32 C98 32 114 42 114 74 C108 60 102 54 96 62 C90 52 82 60 76 66 C70 56 62 60 56 68 Z" fill="url(#noahHair)" stroke="#78350f" stroke-width="3" stroke-linejoin="round"/>
+                    <path d="M52 68 Q46 94 54 118" fill="none" stroke="#78350f" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M112 68 Q118 94 110 118" fill="none" stroke="#78350f" stroke-width="3" stroke-linecap="round"/>
+                    <circle cx="88" cy="102" r="3.4" fill="#fb7185" stroke="#881337" stroke-width="1.6"/>
+                    <g transform="rotate(-14 92 102)">
+                        <rect x="88" y="98" width="44" height="7" rx="3" fill="url(#noahTrumpet)" stroke="#78350f" stroke-width="2.4"/>
+                        <path d="M130 98 L156 84 L156 119 L130 105 Z" fill="url(#noahTrumpet)" stroke="#78350f" stroke-width="2.6" stroke-linejoin="round"/>
+                        <ellipse cx="156" cy="101.5" rx="4.5" ry="17.5" fill="#fef08a" stroke="#78350f" stroke-width="2.4"/>
+                        <ellipse cx="156" cy="101.5" rx="2.2" ry="11.5" fill="#ca8a04"/>
+                        <path d="M108 105 L108 128 L120 122 L132 128 L132 105 Z" fill="#38bdf8" stroke="#fef08a" stroke-width="2" stroke-linejoin="round"/>
+                        <path d="M120 110 L122 115 L127 115 L123 118 L124 123 L120 120 L116 123 L117 118 L113 115 L118 115 Z" fill="#fef08a"/>
+                    </g>
+                    <ellipse cx="98" cy="112" rx="7" ry="5.5" fill="#fff1e6" stroke="#7c2d12" stroke-width="2.4"/>
+                    <ellipse cx="114" cy="106" rx="6.5" ry="5" fill="#fff1e6" stroke="#7c2d12" stroke-width="2.4"/>
+                    <path d="M158 76 Q168 82 166 94" fill="none" stroke="#fef08a" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M164 68 Q176 78 174 96" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" opacity="0.85"/>
+                    <path d="M26 30 L28 36 L34 38 L28 40 L26 46 L24 40 L18 38 L24 36 Z" fill="#fef08a"/>
+                    <path d="M154 34 L156 39 L161 41 L156 43 L154 48 L152 43 L147 41 L152 39 Z" fill="#fef08a"/>
+                    <path d="M148 136 L150 140 L154 142 L150 144 L148 148 L146 144 L142 142 L146 140 Z" fill="#7dd3fc"/>
+                </svg>
+            </div>
+        </div>`;
+    }
+
     if (type === 'angel') {
         // ファミコン風8ビットドット絵：羽を生やしてラッパを吹いて飛ぶ子供の天使
         return `
