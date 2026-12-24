@@ -446,6 +446,7 @@ function ensurePlayerDetailModal() {
                             <h3 id="pd-name" class="text-xl sm:text-2xl font-black text-white truncate">社長名</h3>
                             <span id="pd-bonby-badge" class="hidden px-2 py-0.5 rounded-lg text-xs font-black"></span>
                             <span id="pd-skip-badge" class="hidden px-2 py-0.5 rounded-lg text-xs font-black bg-rose-950/90 border border-rose-400/70 text-rose-200"></span>
+                            <span id="pd-noah-badge" class="hidden px-2 py-0.5 rounded-lg text-xs font-black bg-sky-500/25 border border-sky-300/70 text-sky-200"></span>
                         </div>
                         <div id="pd-location" class="text-xs sm:text-sm font-bold text-cyan-300 mt-0.5">📍 現在地: -</div>
                     </div>
@@ -575,6 +576,17 @@ function openPlayerDetailModal(playerIdx) {
         }
     }
 
+    const noahEl = document.getElementById('pd-noah-badge');
+    if (noahEl) {
+        if (typeof hasActiveNoah === 'function' && hasActiveNoah(target)) {
+            noahEl.classList.remove('hidden');
+            const until = typeof getNoahUntilLabel === 'function' ? getNoahUntilLabel(target) : '';
+            noahEl.textContent = `⛵ ${CHAR_NAMES.noah || 'NoaH'}防御中${until ? `（〜${until}）` : ''}`;
+        } else {
+            noahEl.classList.add('hidden');
+        }
+    }
+
     const locEl = document.getElementById('pd-location');
     if (locEl) {
         const pNode = nodes[target.pos];
@@ -611,16 +623,27 @@ function openPlayerDetailModal(playerIdx) {
             target.cards.forEach(cid => {
                 const def = CARD_DEFS[cid];
                 if (!def) return;
+                const isPassive = !!def.passive;
                 const isAttack = (def.type === 'attack');
                 const moveLabel = def.goalWarp
                     ? '移動（👼目的地即ワープ）'
                     : (def.fixedDice ? '移動（🎯1〜10指定）' : `移動（🎲×${def.dice}）`);
+                const passiveLabel = (cid === 'noah' && typeof getNoahUntilLabel === 'function')
+                    ? `自動防御（〜${getNoahUntilLabel(target)}）`
+                    : '自動防御';
+                const badgeCls = isPassive
+                    ? 'bg-sky-400/25 text-sky-200 border border-sky-300/60'
+                    : (isAttack
+                        ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50'
+                        : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50'));
+                const badgeText = isPassive ? passiveLabel : (isAttack ? '妨害・特殊' : moveLabel);
+
                 const row = document.createElement('div');
                 row.className = 'bg-slate-800/95 border border-slate-700 rounded-xl p-3 flex flex-col gap-1';
                 row.innerHTML = `
                     <div class="flex items-center justify-between gap-2">
                         <span class="font-black text-sm sm:text-base text-white">${def.icon} ${def.name}</span>
-                        <span class="px-2 py-0.5 rounded-md text-[11px] font-black shrink-0 ${isAttack ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50' : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50')}">${isAttack ? '妨害・特殊' : moveLabel}</span>
+                        <span class="px-2 py-0.5 rounded-md text-[11px] font-black shrink-0 ${badgeCls}">${badgeText}</span>
                     </div>
                     <div class="text-xs text-slate-300">${def.desc}</div>
                 `;
@@ -737,6 +760,8 @@ function updateHUD() {
         const isTurn = (idx === gameState.turnIndex);
         const hasBonby = (idx === gameState.bonbyOwnerIndex);
         const skips = p.skipTurns || 0;
+        const hasNoah = (typeof hasActiveNoah === 'function' && hasActiveNoah(p));
+        const noahUntil = (hasNoah && typeof getNoahUntilLabel === 'function') ? getNoahUntilLabel(p) : '';
         const propSum = getPlayerPropertySummary(idx);
         const totalAssets = p.money + propSum.totalValue;
         const rank = rankMap[idx] || 1;
@@ -764,6 +789,10 @@ function updateHUD() {
             ? `<span class="px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-400/70 text-[11px] text-rose-200 font-black whitespace-nowrap shrink-0" title="残り${skips}回休み">💤休${skips}</span>`
             : '';
 
+        const noahBadge = hasNoah
+            ? `<span class="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-300/70 text-[11px] text-sky-200 font-black whitespace-nowrap shrink-0" title="${CHAR_NAMES.noah || 'NoaH'}防御中（${noahUntil}まで有効）">⛵保護</span>`
+            : '';
+
         const pNode = nodes[p.pos];
         const pTheme = (pNode && typeof getCountryByGrid === 'function')
             ? (COUNTRY_THEMES[getCountryByGrid(pNode.gx, pNode.gz)] || COUNTRY_THEMES.japan)
@@ -786,6 +815,7 @@ function updateHUD() {
                     ${flagBadge}
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
+                    ${noahBadge}
                     ${subBadge}
                     ${skipBadge}
                     ${bonbyBadge}
@@ -1277,6 +1307,8 @@ function openTargetModal(player, def) {
             candidates.forEach(target => {
                 const col = KART_COLORS.find(c => c.id === target.colorId) || KART_COLORS[0];
                 const isSelf = (target.index === player.index);
+                const isNoahProtected = !isSelf && (typeof hasActiveNoah === 'function' && hasActiveNoah(target));
+                const noahUntil = (isNoahProtected && typeof getNoahUntilLabel === 'function') ? getNoahUntilLabel(target) : '';
                 const stealAmt = target.money > 0 ? Math.floor(target.money * 0.25) : 0;
                 const distGoal = gameState.goalDistMap ? gameState.goalDistMap[target.pos] : '--';
 
@@ -1309,8 +1341,10 @@ function openTargetModal(player, def) {
                         <div class="font-black text-sm text-white truncate">
                             ${target.isCpu ? '🤖' : '👤'} ${target.name}${isSelf ? '（自分）' : ''}
                             ${gameState.bonbyOwnerIndex === target.index ? (gameState.bonbyIsKing ? ' 🟣' : ' 🟡') : ''}
+                            ${isNoahProtected ? ' <span class="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-300/70 text-[10px] text-sky-200 font-black">⛵防御中</span>' : ''}
                         </div>
                         <div class="text-xs text-slate-300">${subText}</div>
+                        ${isNoahProtected ? `<div class="text-[11px] font-bold text-sky-300 mt-0.5">※${CHAR_NAMES.noah || 'NoaH'}の結界により跳ね返されます（〜${noahUntil}）</div>` : ''}
                     </div>
                 `;
                 const btn = document.createElement('button');
@@ -1350,14 +1384,20 @@ function openCardStealModal(player) {
         } else {
             others.forEach(target => {
                 const col = KART_COLORS.find(c => c.id === target.colorId) || KART_COLORS[0];
+                const isNoahProtected = (typeof hasActiveNoah === 'function' && hasActiveNoah(target));
+                const noahUntil = (isNoahProtected && typeof getNoahUntilLabel === 'function') ? getNoahUntilLabel(target) : '';
+
                 const sec = document.createElement('div');
                 sec.className = 'bg-slate-800/90 border border-slate-700 rounded-2xl p-3 space-y-2';
                 sec.style.borderLeftWidth = '5px';
                 sec.style.borderLeftColor = col.hex;
 
                 const hdr = document.createElement('div');
-                hdr.className = 'flex items-center justify-between text-xs font-black text-white';
-                hdr.innerHTML = `<span>${target.isCpu ? '🤖' : '👤'} ${target.name}</span><span class="text-cyan-300">所持 ${target.cards.length}/8枚</span>`;
+                hdr.className = 'flex items-center justify-between text-xs font-black text-white gap-2';
+                hdr.innerHTML = `
+                    <span class="truncate">${target.isCpu ? '🤖' : '👤'} ${target.name}${isNoahProtected ? ' <span class="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-300/70 text-[10px] text-sky-200">⛵防御中</span>' : ''}</span>
+                    <span class="text-cyan-300 shrink-0">所持 ${target.cards.length}/8枚</span>
+                `;
                 sec.appendChild(hdr);
 
                 if (target.cards.length === 0) {
@@ -1371,12 +1411,16 @@ function openCardStealModal(player) {
                     target.cards.forEach((cid, cIdx) => {
                         const cDef = CARD_DEFS[cid];
                         if (!cDef) return;
+                        const isNoahCard = (cid === 'noah');
+                        const extraNote = isNoahCard
+                            ? `<div class="text-[10px] font-bold text-sky-300">※奪取可・残り期限を引き継ぎ（〜${noahUntil}）</div>`
+                            : (isNoahProtected ? `<div class="text-[10px] font-bold text-amber-300">※ノア防御中（跳ね返されます）</div>` : '');
                         const item = document.createElement('div');
-                        item.className = 'bg-slate-900/90 border border-slate-700/80 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2';
-                        item.innerHTML = `<div class="min-w-0"><div class="font-bold text-xs text-white truncate">${cDef.icon} ${cDef.name}</div><div class="text-[10px] text-slate-400 truncate">${cDef.desc}</div></div>`;
+                        item.className = `bg-slate-900/90 border rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 ${isNoahCard ? 'border-sky-400/70' : 'border-slate-700/80'}`;
+                        item.innerHTML = `<div class="min-w-0"><div class="font-bold text-xs text-white truncate">${cDef.icon} ${cDef.name}</div><div class="text-[10px] text-slate-400 truncate">${cDef.desc}</div>${extraNote}</div>`;
                         const btn = document.createElement('button');
                         btn.type = 'button';
-                        btn.className = 'game-btn px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-black text-xs shrink-0';
+                        btn.className = `game-btn px-3 py-1 rounded-lg font-black text-xs shrink-0 ${isNoahCard ? 'bg-sky-400 text-slate-950' : 'bg-amber-400 text-slate-950'}`;
                         btn.textContent = '奪う';
                         btn.onclick = () => {
                             sfx.click(); modal.classList.add('hidden'); pendingTargetResolver = null;
