@@ -90,7 +90,7 @@ const DIALOGUES = {
         badge:  'YANSON AWAKENING',
         title:  `🟣 ${CHAR_NAMES.king}へ変身!!`,
         desc:   `憑依から半年が経過！ {player} の${CHAR_NAMES.bonby}が「${CHAR_NAMES.king}」へ変身し、イベント威力が2倍になった!!`,
-        speech: '。。。。寝てませんよ！！'
+        speech: '二人三脚ですよ！！'
     },
     // すれ違いなすりつけ（憑依中のプレイヤーが他プレイヤーとすれ違い）
     bonbyCrossPass: {
