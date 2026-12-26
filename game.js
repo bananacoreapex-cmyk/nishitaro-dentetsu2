@@ -1088,16 +1088,16 @@ async function triggerJijiEvent(player, sessionId) {
     });
 }
 
-// 突発イベント合算抽選（1行動につき最大1つ発生：影1/80・ギャンブルマン1/80・子供の天使1/100・ジジ1/100）
+// 突発イベント合算抽選（1行動につき最大1つ発生：影1/12・ギャンブルマン1/80・子供の天使1/100・ジジ1/288）
 async function rollSuddenEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
     const r = _rand();
-    const pKage = 1 / 80;
+    const pKage = 1 / 96;
     const pGamble = 1 / 80;
     const pAngel = 1 / 100;
-    const pJiji = 1 / 100;
+    const pJiji = 1 / 288;
 
-    if (r < pKage) {
+  if (r < pKage) {
         await triggerKageEvent(player, sessionId);
     } else if (r < pKage + pGamble) {
         await triggerGambleEvent(player, sessionId);
