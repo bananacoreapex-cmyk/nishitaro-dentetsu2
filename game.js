@@ -60,11 +60,51 @@ function _canControl() {
     return typeof canControlCurrentTurn === 'function' ? canControlCurrentTurn() : true;
 }
 
+function _isOnlineBackground() {
+    return _isOnline() && typeof document !== 'undefined' && !!document.hidden;
+}
+
+function _animSleep(ms) {
+    if (_isOnlineBackground()) return sleep(Math.min(ms, 80));
+    return sleep(ms);
+}
+
 function getCutinAutoCloseMs(player, cpuMs = 1700) {
     if (_isOnline()) {
+        if (_isOnlineBackground()) return 200;
         return _canControl() ? Math.max(cpuMs, 2600) : Math.max(cpuMs, 2200);
     }
     return (player && player.isCpu) ? cpuMs : 0;
+}
+
+// 目的地に最も近いルートを返す（進行方向考慮の残りマス数でUIの先頭候補・オンライン自動確定と一致させる）
+function getBestFallbackRoute(reachable) {
+    let bestPath = null;
+    let bestDist = Infinity;
+    const curPlayer = gameState.players[gameState.turnIndex];
+
+    for (const [nodeIdx, path] of reachable.entries()) {
+        const endPrevIdx = (path && path.length >= 2)
+            ? path[path.length - 2]
+            : (curPlayer ? curPlayer.prevPos : -1);
+        const rawDist = (typeof getDirectionalGoalDistance === 'function')
+            ? getDirectionalGoalDistance(nodeIdx, endPrevIdx)
+            : (gameState.goalDistMap ? gameState.goalDistMap[nodeIdx] : 999);
+        const dist = rawDist >= 0 ? rawDist : 999;
+
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestPath = path;
+        }
+    }
+    return bestPath || reachable.values().next().value;
+}
+
+// 未所有の物件が全都市を通して1件でも残っているか
+function hasAnyAvailableProperty() {
+    return Object.values(gameState.properties).some(list =>
+        Array.isArray(list) && list.some(item => item.ownerIndex === null || item.ownerIndex === undefined)
+    );
 }
 
 /**
@@ -576,7 +616,7 @@ async function beginTurn(sessionId) {
             ? `（残りあと ${player.skipTurns} 回休み）`
             : '（次のターンから復帰！）';
         showToast(`💤 ${player.name} は休み中！${remainMsg}`, 5500);
-        await sleep(1600);
+        await _animSleep(1600);
         if (sessionId !== gameSessionId) return;
 
         if (gameState.bonbyOwnerIndex === player.index) {
@@ -589,7 +629,7 @@ async function beginTurn(sessionId) {
     }
 
     showToast(`${player.name} のターン！（${gameState.year}年目 ${gameState.month}月）`, 5500);
-    await sleep(500);
+    await _animSleep(500);
     if (sessionId !== gameSessionId) return;
 
     if (_isOnline()) {
@@ -634,11 +674,12 @@ async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedVa
     const subEl = document.getElementById('dice-sub-label');
     const detEl = document.getElementById('dice-detail');
     const isFixed = (fixedValue !== null && fixedValue >= 1 && fixedValue <= 10);
+    const skipAnim = _isOnlineBackground();
 
     subEl.textContent = isFixed
         ? 'FIXED DICE (指定出目)'
         : (diceCount > 1 ? `MULTI DICE ×${diceCount} (各1〜10)` : 'DICE ROLL (1〜10)');
-    overlay.classList.remove('hidden');
+    if (!skipAnim) overlay.classList.remove('hidden');
 
     const rolls = [];
     if (isFixed) {
@@ -670,7 +711,7 @@ async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedVa
         valEl.innerHTML = `<div class="${wrapCls}">${itemsHtml}</div>`;
     };
 
-    if (!isFixed) {
+    if (!isFixed && !skipAnim) {
         for (let i = 0; i < 11; i++) {
             if (sessionId !== gameSessionId) return;
             sfx.dice();
@@ -682,14 +723,16 @@ async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedVa
         if (sessionId !== gameSessionId) return;
     }
 
-    sfx.coin();
-    renderDiceSVGs(rolls, false);
-    detEl.textContent = isFixed
-        ? `🎯 指定出目 ${totalSteps} マス進める！`
-        : (diceCount > 1
-            ? `[${rolls.join(' + ')}] ＝ 合計 ${totalSteps}マス！`
-            : `${totalSteps} マス進める！`);
-    await sleep(750);
+    if (!skipAnim) {
+        sfx.coin();
+        renderDiceSVGs(rolls, false);
+        detEl.textContent = isFixed
+            ? `🎯 指定出目 ${totalSteps} マス進める！`
+            : (diceCount > 1
+                ? `[${rolls.join(' + ')}] ＝ 合計 ${totalSteps}マス！`
+                : `${totalSteps} マス進める！`);
+        await _animSleep(750);
+    }
     overlay.classList.add('hidden');
     if (sessionId !== gameSessionId) return;
 
@@ -701,6 +744,7 @@ async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedVa
 
     let chosenPath = null;
     const goalNodeIdx = cityMap[gameState.goalCityId].nodeIndex;
+    const fallbackPath = getBestFallbackRoute(reachable);
 
     if (reachable.size === 1) {
         chosenPath = reachable.values().next().value;
@@ -711,18 +755,18 @@ async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedVa
                 pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
             }
         } else {
-            chosenPath = await waitForOnlineRouteChoice(player.name, reachable.values().next().value);
+            chosenPath = await waitForOnlineRouteChoice(player.name, fallbackPath);
         }
     } else {
         if (!_isOnline() || _canControl()) {
             showChoiceRings(reachable);
             chosenPath = await waitForHumanRouteChoice(reachable, totalSteps);
             clearChoiceRings();
-            if (_isOnline() && chosenPath) {
+            if (_isOnline() && chosenPath && sessionId === gameSessionId) {
                 pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
             }
         } else {
-            chosenPath = await waitForOnlineRouteChoice(player.name, reachable.values().next().value);
+            chosenPath = await waitForOnlineRouteChoice(player.name, fallbackPath);
         }
     }
 
@@ -820,30 +864,35 @@ async function movePlayerAlongPath(player, path, sessionId) {
             player.kartObj.group.rotation.y = Math.atan2(dx, dz);
         }
 
-        const startTime = performance.now();
-        while (true) {
-            if (sessionId !== gameSessionId) return;
-            const t = Math.min(1, (performance.now() - startTime) / stepDur);
-            if (player.kartObj) {
-                player.kartObj.group.position.set(
-                    fromNode.x + dx * t,
-                    LAYER_Y.KART + Math.sin(t * Math.PI) * 0.36,
-                    fromNode.z + dz * t
-                );
+        // 別タブで裏に回っている間はフレーム補間を省略して遅れを防ぐ（盤面計算は1マスずつ同一実行）
+        if (!_isOnlineBackground()) {
+            const startTime = performance.now();
+            while (true) {
+                if (sessionId !== gameSessionId) return;
+                const t = Math.min(1, (performance.now() - startTime) / stepDur);
+                if (player.kartObj) {
+                    player.kartObj.group.position.set(
+                        fromNode.x + dx * t,
+                        LAYER_Y.KART + Math.sin(t * Math.PI) * 0.36,
+                        fromNode.z + dz * t
+                    );
+                }
+                if (t >= 1 || _isOnlineBackground()) break;
+                await new Promise(r => {
+                    let done = false;
+                    const finish = () => { if (!done) { done = true; r(); } };
+                    requestAnimationFrame(finish);
+                    setTimeout(finish, 40);
+                });
             }
-            if (t >= 1) break;
-            await new Promise(r => {
-                let done = false;
-                const finish = () => { if (!done) { done = true; r(); } };
-                requestAnimationFrame(finish);
-                setTimeout(finish, 40);
-            });
+        } else if (player.kartObj) {
+            player.kartObj.group.position.set(toNode.x, LAYER_Y.KART, toNode.z);
         }
 
         player.prevPos = fromIdx;
         player.pos = toIdx;
         checkBorderCrossing(player, fromIdx, toIdx);
-        if (i % (steps > 20 ? 3 : 1) === 0) sfx.step();
+        if (!_isOnlineBackground() && i % (steps > 20 ? 3 : 1) === 0) sfx.step();
 
         // 1マス進むごとにすれ違いなすりつけ判定（出発マス path[0] は対象外）
         await checkBonbyCrossing(player, toIdx, sessionId);
@@ -1103,7 +1152,7 @@ async function resolveArrival(player, sessionId, fromDice = false) {
         const nextGoal = pickNextGoalCity(node.cityId);
         showToast(`🎯 次の目的地は「${nextGoal.country} ${nextGoal.name}」に決定！`, 6000);
         updateHUD();
-        await sleep(2200);
+        await _animSleep(2200);
         if (sessionId !== gameSessionId) return;
     }
 
@@ -1111,10 +1160,9 @@ async function resolveArrival(player, sessionId, fromDice = false) {
         if (player.isCpu) {
             await handleCpuPropertyPurchase(player, node.cityId, sessionId);
         } else if (!_isOnline() || _canControl()) {
+            // END_PROP の配信は openPropertyModal 終了時に ui.js 側で1回のみ行う
             await openPropertyModal(player, node.cityId);
-            if (_isOnline()) {
-                pushOnlineAction('END_PROP', { cityId: node.cityId });
-            }
+            if (sessionId !== gameSessionId) return;
         } else {
             await waitForOnlinePropertyEnd(player.name, node.city ? node.city.name : '');
         }
@@ -1123,27 +1171,43 @@ async function resolveArrival(player, sessionId, fromDice = false) {
         player.money += gain; sfx.coin(); showFloatingMoney(gain);
         showToast(`🔵 プラスマス！ ${formatMoney(gain)} をゲット！`, 6000);
         updateHUD();
-        await sleep(2200);
+        await _animSleep(2200);
     } else if (node.kind === 'red') {
         const loss = (300 + Math.floor(_rand() * 7) * 200) * (1 + Math.floor(gameState.year / 4));
         player.money -= loss; sfx.bad(); showFloatingMoney(-loss);
         showToast(`⚫ マイナスマス… ${formatMoney(loss)} を失った！`, 6000);
         updateHUD();
-        await sleep(2200);
+        await _animSleep(2200);
     } else if (node.kind === 'yellow') {
         const cardId = pickWeightedCard(YELLOW_CARD_WEIGHTS);
         const def = CARD_DEFS[cardId];
         if (player.cards.length < 8) {
-            player.cards.push(cardId); sfx.coin(); spawnConfettiBurst(player.pos, 32);
-            const extra = def.type === 'move'
-                ? (def.fixedDice ? '（1〜10指定）' : `（サイコロ${def.dice}個）`)
-                : '';
-            showToast(`⚪ カードマス！ 「${def.icon} ${def.name}${extra}」を取得した！`, 6000);
+            player.cards.push(cardId);
+            updateHUD();
+            if (cardId === 'ecshop') {
+                // フェレ登場カットインで「物件ECサイトカード」を付与
+                sfx.fanfare();
+                triggerFlash();
+                triggerSpeedLines(false, 1500);
+                spawnConfettiBurst(player.pos, 75);
+                await showDialogueCutin('eventFereCardGet', { player: player.name }, {
+                    theme: 'speed',
+                    charType: 'fere',
+                    autoCloseMs: getCutinAutoCloseMs(player, 1800)
+                });
+            } else {
+                sfx.coin(); spawnConfettiBurst(player.pos, 32);
+                const extra = def.type === 'move'
+                    ? (def.fixedDice ? '（1〜10指定）' : `（サイコロ${def.dice}個）`)
+                    : '';
+                showToast(`⚪ カードマス！ 「${def.icon} ${def.name}${extra}」を取得した！`, 6000);
+                await _animSleep(2500);
+            }
         } else {
             showToast('⚪ カードマス！ しかしカードがいっぱいで持てなかった！', 6000);
+            updateHUD();
+            await _animSleep(2500);
         }
-        updateHUD();
-        await sleep(2500);
     } else if (node.kind === 'green') {
         await triggerOrangeEvent(player, sessionId);
     }
@@ -1360,13 +1424,76 @@ async function handleCpuPropertyPurchase(player, cityId, sessionId) {
     if (boughtCount > 0) {
         sfx.coin(); rebuildPropertyFlags(); updateHUD();
         showToast(`🏙️ ${player.name} が ${city.name} で物件を${boughtCount}件購入！`, 6000);
-        await sleep(2000);
+        await _animSleep(2000);
         if (sessionId !== gameSessionId) return;
         if (!wasMonopoly && list.every(p => p.ownerIndex === player.index)) {
             await celebrateCityMonopoly(player, cityId);
         }
     } else {
-        await sleep(350);
+        await _animSleep(350);
+    }
+}
+
+// CPU用：物件ECサイトカードによる全都市リモート購入（全端末同一シードで決定論的に実行）
+async function handleCpuEcPropertyPurchase(player, sessionId) {
+    if (sessionId !== gameSessionId) return;
+    const reserve = player.cpuLevel === 'strong' ? 500 : (player.cpuLevel === 'normal' ? 1500 : 3000);
+    const buyProb = player.cpuLevel === 'strong' ? 0.92 : (player.cpuLevel === 'normal' ? 0.72 : 0.50);
+
+    const wasMonopolyMap = {};
+    const candidates = [];
+    CITIES.forEach(c => {
+        const list = gameState.properties[c.id];
+        if (!Array.isArray(list)) return;
+        wasMonopolyMap[c.id] = list.length > 0 && list.every(p => p.ownerIndex === player.index);
+        list.forEach((prop, propIdx) => {
+            if (prop.ownerIndex === null || prop.ownerIndex === undefined) {
+                candidates.push({ cityId: c.id, cityName: c.name, propIdx, prop });
+            }
+        });
+    });
+
+    // 高収益率・高額物件を優先して検討
+    candidates.sort((a, b) => {
+        if (b.prop.rate !== a.prop.rate) return b.prop.rate - a.prop.rate;
+        return b.prop.price - a.prop.price;
+    });
+
+    let boughtCount = 0;
+    let totalSpent = 0;
+    const touchedCityIds = new Set();
+
+    for (const item of candidates) {
+        if (player.money - item.prop.price < reserve) continue;
+        if (_rand() < buyProb) {
+            player.money -= item.prop.price;
+            item.prop.ownerIndex = player.index;
+            boughtCount++;
+            totalSpent += item.prop.price;
+            touchedCityIds.add(item.cityId);
+            if (boughtCount >= 12) break;
+        }
+    }
+
+    if (boughtCount > 0) {
+        sfx.coin();
+        showFloatingMoney(-totalSpent);
+        rebuildPropertyFlags();
+        updateHUD();
+        showToast(`🛒 ${player.name} が物件ECサイトで計${boughtCount}件（${formatMoney(totalSpent)}）を購入！`, 6000);
+        await _animSleep(2000);
+        if (sessionId !== gameSessionId) return;
+
+        for (const cid of touchedCityIds) {
+            const list = gameState.properties[cid] || [];
+            if (!wasMonopolyMap[cid] && list.length > 0 && list.every(p => p.ownerIndex === player.index)) {
+                await celebrateCityMonopoly(player, cid);
+                if (sessionId !== gameSessionId) return;
+            }
+        }
+    } else {
+        showToast(`🛒 ${player.name} は物件ECサイトを閲覧したが、購入を見送った`, 4500);
+        await _animSleep(800);
     }
 }
 
@@ -1378,6 +1505,55 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
     // 自動発動（パッシブ）カードは手動使用不可
     if (def.passive) {
         showToast(`${def.icon} ${def.name}は所持しているだけで自動発動します！（${getNoahUntilLabel(player)}まで有効）`, 5500);
+        return;
+    }
+
+    // 物件ECサイトカード（どこにいても全都市の物件を所持金に応じて購入可能）
+    if (def.ecShop || cid === 'ecshop') {
+        if (!hasAnyAvailableProperty()) {
+            showToast(`${def.icon} 購入できる未所有物件が残っていません！`, 5500);
+            return;
+        }
+        if (_isOnline() && !fromOnline) {
+            isPlayerInputReady = false;
+            updateHUD();
+            await pushOnlineAction('USE_CARD', { cardIdx, target: null });
+            return;
+        }
+
+        isPlayerInputReady = false;
+        player.cards.splice(cardIdx, 1);
+        updateHUD();
+
+        sfx.fanfare();
+        triggerFlash();
+        triggerSpeedLines(false, 1600);
+        spawnConfettiBurst(player.pos, 85);
+
+        await showDialogueCutin('cardEcShop', { player: player.name }, {
+            theme: 'speed',
+            charType: 'fere',
+            autoCloseMs: getCutinAutoCloseMs(player, 1800)
+        });
+        if (sessionId !== gameSessionId) return;
+
+        if (player.isCpu) {
+            await handleCpuEcPropertyPurchase(player, sessionId);
+        } else if (!_isOnline() || _canControl()) {
+            if (typeof openEcShopModal === 'function') {
+                await openEcShopModal(player);
+            }
+            if (sessionId !== gameSessionId) return;
+        } else {
+            await waitForOnlinePropertyEnd(player.name, '物件ECサイト');
+        }
+
+        if (sessionId !== gameSessionId) return;
+        if (gameState.bonbyOwnerIndex === player.index) {
+            await triggerBonbyMischief(player, sessionId);
+            if (sessionId !== gameSessionId) return;
+        }
+        await endTurn(sessionId);
         return;
     }
 
@@ -1742,10 +1918,10 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
 
     if (cid === 'rocket') {
         sfx.fanfare(); sfx.boost(); triggerFlash(); triggerSpeedLines(false, 1900); cameraShake = 0.85; spawnConfettiBurst(player.pos, 85);
-        await showDialogueCutin('cardRocket', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? 1600 : (player.isCpu ? 1500 : 1400) });
+        await showDialogueCutin('cardRocket', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? (_isOnlineBackground() ? 200 : 1600) : (player.isCpu ? 1500 : 1400) });
     } else if (cid === 'linear') {
         sfx.boost(); triggerSpeedLines(false, 1500);
-        await showDialogueCutin('cardLinear', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? 1400 : (player.isCpu ? 1300 : 1200) });
+        await showDialogueCutin('cardLinear', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? (_isOnlineBackground() ? 200 : 1400) : (player.isCpu ? 1300 : 1200) });
     } else {
         sfx.boost(); triggerSpeedLines(false, 1100);
         showToast(`${def.icon} ${player.name} は「${def.name}（サイコロ${def.dice}個）」を使った！`, 6000);
@@ -1775,28 +1951,30 @@ async function executeFlight(player, targetAirport, sessionId = gameSessionId, f
     const originPos = player.pos;
     const fromNode = nodes[originPos], toNode = nodes[targetAirport.nodeIndex];
 
-    if (player.kartObj) player.kartObj.group.visible = false;
-    flightJet3D.visible = true;
+    if (!_isOnlineBackground()) {
+        if (player.kartObj) player.kartObj.group.visible = false;
+        flightJet3D.visible = true;
 
-    const dur = 1650, t0 = performance.now();
-    activeFlightState = { x: fromNode.x, y: LAYER_Y.KART, z: fromNode.z };
+        const dur = 1650, t0 = performance.now();
+        activeFlightState = { x: fromNode.x, y: LAYER_Y.KART, z: fromNode.z };
 
-    while (true) {
-        if (sessionId !== gameSessionId) { flightJet3D.visible = false; activeFlightState = null; return; }
-        const t = Math.min(1, (performance.now() - t0) / dur);
-        const x = fromNode.x + (toNode.x - fromNode.x) * t;
-        const z = fromNode.z + (toNode.z - fromNode.z) * t;
-        const y = LAYER_Y.KART + Math.sin(t * Math.PI) * 28;
-        flightJet3D.position.set(x, y, z);
-        flightJet3D.lookAt(toNode.x, LAYER_Y.KART + Math.sin(Math.min(1, t + 0.05) * Math.PI) * 28, toNode.z);
-        activeFlightState.x = x; activeFlightState.y = y; activeFlightState.z = z;
-        if (t >= 1) break;
-        await new Promise(r => {
-            let done = false;
-            const finish = () => { if (!done) { done = true; r(); } };
-            requestAnimationFrame(finish);
-            setTimeout(finish, 40);
-        });
+        while (true) {
+            if (sessionId !== gameSessionId) { flightJet3D.visible = false; activeFlightState = null; return; }
+            const t = Math.min(1, (performance.now() - t0) / dur);
+            const x = fromNode.x + (toNode.x - fromNode.x) * t;
+            const z = fromNode.z + (toNode.z - fromNode.z) * t;
+            const y = LAYER_Y.KART + Math.sin(t * Math.PI) * 28;
+            flightJet3D.position.set(x, y, z);
+            flightJet3D.lookAt(toNode.x, LAYER_Y.KART + Math.sin(Math.min(1, t + 0.05) * Math.PI) * 28, toNode.z);
+            activeFlightState.x = x; activeFlightState.y = y; activeFlightState.z = z;
+            if (t >= 1 || _isOnlineBackground()) break;
+            await new Promise(r => {
+                let done = false;
+                const finish = () => { if (!done) { done = true; r(); } };
+                requestAnimationFrame(finish);
+                setTimeout(finish, 40);
+            });
+        }
     }
 
     flightJet3D.visible = false;
@@ -1854,6 +2032,17 @@ async function runCpuTurn(player, sessionId) {
         }
     }
 
+    // 物件ECサイトカード：資金に余裕があり未所有物件が残っていれば発動
+    const ecShopIdx = player.cards.indexOf('ecshop');
+    if (ecShopIdx >= 0 && hasAnyAvailableProperty()) {
+        const minCash = player.cpuLevel === 'strong' ? 4000 : (player.cpuLevel === 'normal' ? 5000 : 7000);
+        const useChance = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.65 : 0.40);
+        if (player.money >= minCash && Math.random() < useChance) {
+            await useCard(player, ecShopIdx, sessionId);
+            return;
+        }
+    }
+
     if (player.cards.length > 0 && others.length > 0) {
         // YKカード：防御されていない他プレイヤーを含め自分が1位でない時に発動
         const ykIdx = player.cards.indexOf('yk');
@@ -1899,7 +2088,7 @@ async function runCpuTurn(player, sessionId) {
         const cardStealIdx = player.cards.indexOf('cardsteal');
         if (cardStealIdx >= 0) {
             const priority = {
-                noah: 140, goalwarp: 130, yk: 120, rocket: 100, propsteal: 90, fixeddice: 88, linear: 85, steal: 80, cardsteal: 75, shinkansen: 70,
+                noah: 140, goalwarp: 130, yk: 120, rocket: 100, propsteal: 90, fixeddice: 88, ecshop: 86, linear: 85, steal: 80, cardsteal: 75, shinkansen: 70,
                 passbonby: gameState.bonbyOwnerIndex === player.index ? 95 : 40,
                 hiroshima: 60, bullet: 50, express: 35
             };
@@ -2030,7 +2219,7 @@ async function endTurn(sessionId) {
         if (gameState.month === 10) {
             // 上期決算（10月終了時・50%支給）
             const settleTimer = _isOnline()
-                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, 6000)
+                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, _isOnlineBackground() ? 300 : 6000)
                 : null;
             await openSettlementModal(false, false, 'first');
             if (settleTimer) clearTimeout(settleTimer);
@@ -2040,7 +2229,7 @@ async function endTurn(sessionId) {
             // 下期決算（3月終了時・50%支給／最終年は総合優勝発表）
             const isFinalYear = (gameState.year >= gameState.maxYears);
             const settleTimer = (_isOnline() && !isFinalYear)
-                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, 6000)
+                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, _isOnlineBackground() ? 300 : 6000)
                 : null;
             await openSettlementModal(isFinalYear, false, 'second');
             if (settleTimer) clearTimeout(settleTimer);
@@ -2060,7 +2249,7 @@ async function endTurn(sessionId) {
         saveGame();
     }
     updateHUD();
-    await sleep(320);
+    await _animSleep(320);
     beginTurn(sessionId);
 }
 
@@ -2187,6 +2376,7 @@ function bindUIEvents() {
         list.innerHTML = '';
         const othersHaveCards = gameState.players.some(p => p.index !== player.index && p.cards.length > 0);
         const othersHaveProps = gameState.players.some(p => p.index !== player.index && getTopPropertyCandidates(p.index).length > 0);
+        const anyAvailProp = hasAnyAvailableProperty();
 
         if (player.cards.length === 0) {
             list.innerHTML = '<div class="text-center text-slate-400 text-sm py-6">現在所持しているカードはありません。<br>白マスに止まると必ずカードが手に入ります！</div>';
@@ -2196,9 +2386,14 @@ function bindUIEvents() {
                 if (!def) return;
                 let canUse = true, disableReason = '';
                 const isPassive = !!def.passive;
+                const isShop = !!(def.ecShop || def.type === 'shop');
+
                 if (isPassive) {
                     canUse = false;
                     disableReason = `※所持中自動発動（${getNoahUntilLabel(player)}まで有効）`;
+                } else if (isShop && !anyAvailProp) {
+                    canUse = false;
+                    disableReason = '※購入できる未所有物件がありません';
                 } else if (cid === 'passbonby' && gameState.bonbyOwnerIndex !== player.index) {
                     canUse = false; disableReason = `※${CHAR_NAMES.bonby}・${CHAR_NAMES.king}憑依中のみ使用可`;
                 } else if (cid === 'cardsteal' && !othersHaveCards) {
@@ -2212,10 +2407,12 @@ function bindUIEvents() {
                 const isAttack = (def.type === 'attack');
                 const badgeCls = isPassive
                     ? 'bg-sky-400/25 text-sky-200 border border-sky-300/60'
-                    : (isAttack
-                        ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50'
-                        : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50'));
-                const badgeTxt = isPassive ? '自動防御' : (isAttack ? '妨害・特殊' : (def.goalWarp ? '激レア移動' : '移動系'));
+                    : (isShop
+                        ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-300/60'
+                        : (isAttack
+                            ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50'
+                            : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50')));
+                const badgeTxt = isPassive ? '自動防御' : (isShop ? 'ECショップ' : (isAttack ? '妨害・特殊' : (def.goalWarp ? '激レア移動' : '移動系')));
 
                 const row = document.createElement('div');
                 row.className = 'bg-slate-800 border border-slate-700 rounded-2xl p-3 flex items-center justify-between gap-2';
@@ -2232,7 +2429,7 @@ function bindUIEvents() {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.disabled = !canUse;
-                btn.className = `game-btn px-3.5 py-1.5 rounded-xl font-black text-xs shrink-0 ${isPassive ? 'bg-sky-500/40 text-sky-100' : (isAttack ? 'bg-rose-500 text-white' : (def.goalWarp ? 'bg-amber-400 text-slate-950' : 'bg-cyan-400 text-slate-950'))}`;
+                btn.className = `game-btn px-3.5 py-1.5 rounded-xl font-black text-xs shrink-0 ${isPassive ? 'bg-sky-500/40 text-sky-100' : (isShop ? 'bg-emerald-400 text-slate-950' : (isAttack ? 'bg-rose-500 text-white' : (def.goalWarp ? 'bg-amber-400 text-slate-950' : 'bg-cyan-400 text-slate-950')))}`;
                 btn.textContent = isPassive ? '発動中' : '使う';
                 btn.onclick = () => { modal.classList.add('hidden'); useCard(player, idx, gameSessionId); };
                 row.appendChild(btn);
