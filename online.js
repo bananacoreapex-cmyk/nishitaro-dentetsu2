@@ -51,6 +51,8 @@ const onlineState = {
     executedStamps: new Set(),    // すでに実行済みのターン識別子（過去ターンの重複実行防止）
     actionQueue: Promise.resolve(),
     turnBusy: false,              // 現在のターン処理が進行中か
+    syncing: false,               // スナップショット同期処理中フラグ
+    visibilityBound: false,       // タブ復帰リスナー登録済みフラグ
     pendingRouteWaiter: null,
     pendingPropWaiter: null,
     bufferedRoute: null,          // { turnStamp, path }
@@ -152,6 +154,27 @@ function setOnlineStatusText(msg, isError = false) {
     if (!el) return;
     el.textContent = msg;
     el.className = `text-xs font-bold text-center min-h-[1.25rem] ${isError ? 'text-rose-400' : 'text-cyan-300'}`;
+}
+
+// 受信アクションの振り分け共通処理
+function enqueueOnlineAction(key, action) {
+    if (!key || !action) return;
+    if (onlineState.appliedKeys.has(key)) return;
+    if (onlineState.lastActionKey && key <= onlineState.lastActionKey) return;
+    onlineState.appliedKeys.add(key);
+
+    if (action.type === 'CHOOSE_ROUTE' || action.type === 'BUY_PROP' || action.type === 'END_PROP') {
+        processOnlineAction(key, action).catch(err => console.error('[OnlineSubActionError]', err));
+        return;
+    }
+
+    onlineState.actionQueue = onlineState.actionQueue
+        .then(() => processOnlineAction(key, action))
+        .catch(err => {
+            console.error('[OnlineActionError]', err);
+            onlineState.turnBusy = false;
+            showToast(`⚠️ 同期エラーが発生しました: ${err.message}`, 5000);
+        });
 }
 
 // ルーム新規作成（ホスト）
@@ -355,6 +378,7 @@ async function attachToRoom(roomId) {
     onlineState.executedStamps = new Set();
     onlineState.actionQueue = Promise.resolve();
     onlineState.turnBusy = false;
+    onlineState.syncing = false;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
 
@@ -371,27 +395,49 @@ async function attachToRoom(roomId) {
         await restoreFromOnlineSnapshot(initVal.snapshot);
     }
 
-    onlineState.actionsRef.orderByKey().on('child_added', (childSnap) => {
-        const key = childSnap.key;
-        const action = childSnap.val();
-        if (!key || !action) return;
-        if (onlineState.appliedKeys.has(key)) return;
-        if (onlineState.lastActionKey && key <= onlineState.lastActionKey) return;
-        onlineState.appliedKeys.add(key);
+    // 長期戦・多人数でも重くならないよう直近30件のアクションのみ監視
+    onlineState.actionsRef.orderByKey().limitToLast(30).on('child_added', (childSnap) => {
+        enqueueOnlineAction(childSnap.key, childSnap.val());
+    });
+}
 
-        if (action.type === 'CHOOSE_ROUTE' || action.type === 'BUY_PROP' || action.type === 'END_PROP') {
-            processOnlineAction(key, action).catch(err => console.error('[OnlineSubActionError]', err));
+// 別タブ復帰時（自動）または HUD の「🔄 同期」ボタン（手動）で最新盤面へ同期
+async function syncOnlineSnapshotNow(force = false) {
+    if (!onlineState.active || !onlineState.roomRef || !gameState.running) return;
+    if (onlineState.syncing) return;
+    onlineState.syncing = true;
+
+    try {
+        const snapVal = (await onlineState.roomRef.child('snapshot').once('value')).val();
+        if (!snapVal) {
+            if (force) showToast('同期できる最新盤面がまだありません', 3500);
             return;
         }
 
-        onlineState.actionQueue = onlineState.actionQueue
-            .then(() => processOnlineAction(key, action))
-            .catch(err => {
-                console.error('[OnlineActionError]', err);
-                onlineState.turnBusy = false;
-                showToast(`⚠️ 同期エラーが発生しました: ${err.message}`, 5000);
+        const serverStamp = `${snapVal.year || 1}-${snapVal.month || 4}-${snapVal.turnIndex || 0}`;
+        const localStamp = getCurrentTurnStamp();
+        const serverKey = snapVal.lastActionKey || '';
+        const isServerAhead = (serverStamp !== localStamp) || (serverKey && (!onlineState.lastActionKey || serverKey > onlineState.lastActionKey));
+
+        if (!force && !isServerAhead) {
+            return;
+        }
+
+        await restoreFromOnlineSnapshot(snapVal);
+
+        // スナップショット保存直後に発行された未処理アクションがあれば追いつき再生
+        if (onlineState.actionsRef) {
+            const recentSnap = await onlineState.actionsRef.orderByKey().limitToLast(15).once('value');
+            recentSnap.forEach((childSnap) => {
+                enqueueOnlineAction(childSnap.key, childSnap.val());
             });
-    });
+        }
+    } catch (err) {
+        console.error('[syncOnlineSnapshotNow Error]', err);
+        if (force) showToast(`⚠️ 同期に失敗しました: ${err.message}`, 4500);
+    } finally {
+        onlineState.syncing = false;
+    }
 }
 
 // 元ホスト切断時の自動ホスト昇格
@@ -500,6 +546,7 @@ function detachFromRoom(clearStorage = true) {
     onlineState.appliedKeys = new Set();
     onlineState.executedStamps = new Set();
     onlineState.turnBusy = false;
+    onlineState.syncing = false;
     onlineState.pendingRouteWaiter = null;
     onlineState.pendingPropWaiter = null;
     onlineState.bufferedRoute = null;
@@ -578,6 +625,15 @@ async function restoreFromOnlineSnapshot(snap) {
     startBGM();
 
     gameSessionId++;
+    pendingRouteResolver = null;
+    pendingCutinResolver = null;
+    pendingPropResolver = null;
+    pendingSettlementResolver = null;
+    pendingTargetResolver = null;
+    isPlayerInputReady = false;
+    activeFlightState = null;
+    if (typeof flightJet3D !== 'undefined' && flightJet3D) flightJet3D.visible = false;
+
     clearAllKarts();
     clearChoiceRings();
     hideAllModals();
@@ -585,8 +641,12 @@ async function restoreFromOnlineSnapshot(snap) {
     onlineState.active = true;
     onlineState.inLobby = false;
     onlineState.lastActionKey = snap.lastActionKey || '';
+    onlineState.appliedKeys = new Set();
     onlineState.executedStamps = new Set();
+    onlineState.actionQueue = Promise.resolve();
     onlineState.turnBusy = false;
+    onlineState.pendingRouteWaiter = null;
+    onlineState.pendingPropWaiter = null;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
 
@@ -862,7 +922,7 @@ function startOnlineGameFromAction(action) {
     beginTurn(gameSessionId);
 }
 
-// 他プレイヤーのルート選択待ち（ターン照合付き早着バッファ＋タイムアウト自動復帰）
+// 他プレイヤーのルート選択待ち（操作側60秒自動確定より長い67秒待機で盤面分裂を防止）
 function waitForOnlineRouteChoice(playerName, fallbackPath = null) {
     const curStamp = getCurrentTurnStamp();
     if (onlineState.bufferedRoute) {
@@ -872,25 +932,28 @@ function waitForOnlineRouteChoice(playerName, fallbackPath = null) {
             return Promise.resolve(buf.path);
         }
     }
-    showToast(`🚦 ${playerName} が進むマスを選択中...`, 15000);
+    showToast(`🚦 ${playerName} が進むマスを選択中...`, 62000);
+    const waitSession = gameSessionId;
     return new Promise(resolve => {
         let done = false;
+        let timer = null;
         const finish = (path) => {
             if (done) return;
             done = true;
+            if (timer) clearTimeout(timer);
             onlineState.pendingRouteWaiter = null;
             resolve(path);
         };
         onlineState.pendingRouteWaiter = finish;
-        setTimeout(() => {
-            if (!done && fallbackPath) {
+        timer = setTimeout(() => {
+            if (!done && waitSession === gameSessionId && fallbackPath) {
                 finish(fallbackPath);
             }
-        }, 18000);
+        }, 67000);
     });
 }
 
-// 他プレイヤーの物件ショップ操作待ち（ターン照合付き早着バッファ＋タイムアウト自動復帰）
+// 他プレイヤーの物件ショップ操作待ち（操作側60秒自動確定より長い67秒待機で盤面分裂を防止）
 function waitForOnlinePropertyEnd(playerName, cityName) {
     const curStamp = getCurrentTurnStamp();
     if (onlineState.bufferedPropEndStamp && onlineState.bufferedPropEndStamp === curStamp) {
@@ -898,21 +961,24 @@ function waitForOnlinePropertyEnd(playerName, cityName) {
         return Promise.resolve();
     }
     onlineState.bufferedPropEndStamp = '';
-    showToast(`🏙️ ${playerName} が ${cityName} で物件を選択中...`, 15000);
+    showToast(`🏙️ ${playerName} が ${cityName} で物件を選択中...`, 62000);
+    const waitSession = gameSessionId;
     return new Promise(resolve => {
         let done = false;
+        let timer = null;
         const finish = () => {
             if (done) return;
             done = true;
+            if (timer) clearTimeout(timer);
             onlineState.pendingPropWaiter = null;
             resolve();
         };
         onlineState.pendingPropWaiter = finish;
-        setTimeout(() => {
-            if (!done) {
+        timer = setTimeout(() => {
+            if (!done && waitSession === gameSessionId) {
                 finish();
             }
-        }, 25000);
+        }, 67000);
     });
 }
 
@@ -1128,6 +1194,15 @@ async function hostLaunchOnlineGame() {
 }
 
 function bindOnlineEvents() {
+    if (!onlineState.visibilityBound) {
+        onlineState.visibilityBound = true;
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && onlineState.active && gameState.running) {
+                syncOnlineSnapshotNow(false);
+            }
+        });
+    }
+
     bindClick('btn-open-online-modal', () => {
         ensureAudio();
         sfx.click();
