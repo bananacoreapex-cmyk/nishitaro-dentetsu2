@@ -1092,7 +1092,7 @@ async function triggerJijiEvent(player, sessionId) {
 async function rollSuddenEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
     const r = _rand();
-    const pKage = 1 / 96;
+    const pKage = 1 / 12;
     const pGamble = 1 / 80;
     const pAngel = 1 / 100;
     const pJiji = 1 / 288;
