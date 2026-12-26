@@ -317,7 +317,7 @@ function refreshSaveInfoUI() {
 
 function hideAllModals() {
     [
-        'property-modal', 'card-modal', 'target-modal', 'flight-modal',
+        'property-modal', 'ec-shop-modal', 'card-modal', 'target-modal', 'flight-modal',
         'settlement-modal', 'cutin-overlay', 'route-choice-panel',
         'dice-overlay', 'demo-modal', 'demo-dropdown', 'online-lobby-modal',
         'country-entry-banner', 'player-detail-modal', 'gamble-roulette-modal'
@@ -389,7 +389,7 @@ function initHudLayout() {
         }
     }
 
-    // 上部バー：1段目に社長カード横1列、2段目右寄せにカメラ・音量ボタン
+    // 上部バー：1段目に社長カード横1列、2段目右寄せにカメラ・音量・同期ボタン
     const playersEl = document.getElementById('hud-players');
     const topBar = playersEl ? playersEl.parentElement : null;
     if (topBar && playersEl) {
@@ -401,6 +401,23 @@ function initHudLayout() {
         const controlsBox = camBtn ? camBtn.parentElement : null;
         if (controlsBox && controlsBox.parentElement === topBar) {
             controlsBox.className = 'pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 w-full';
+
+            // オンライン専用：手動「🔄 同期」ボタン（F5不要で最新盤面へ復帰）
+            if (!document.getElementById('btn-online-sync')) {
+                const syncBtn = document.createElement('button');
+                syncBtn.type = 'button';
+                syncBtn.id = 'btn-online-sync';
+                syncBtn.title = '最新盤面をサーバーから再取得して同期します';
+                syncBtn.className = 'hidden game-btn px-2.5 py-1.5 rounded-xl bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/75 text-emerald-200 font-black text-xs backdrop-blur';
+                syncBtn.textContent = '🔄 同期';
+                syncBtn.addEventListener('click', () => {
+                    sfx.click();
+                    if (typeof syncOnlineSnapshotNow === 'function') {
+                        syncOnlineSnapshotNow(true);
+                    }
+                });
+                controlsBox.prepend(syncBtn);
+            }
         }
     }
 
@@ -593,7 +610,10 @@ function openPlayerDetailModal(playerIdx) {
         const pTheme = (pNode && typeof getCountryByGrid === 'function')
             ? (COUNTRY_THEMES[getCountryByGrid(pNode.gx, pNode.gz)] || COUNTRY_THEMES.japan)
             : null;
-        const distGoal = gameState.goalDistMap ? gameState.goalDistMap[target.pos] : '--';
+        const rawDist = (typeof getDirectionalGoalDistance === 'function')
+            ? getDirectionalGoalDistance(target.pos, target.prevPos)
+            : (gameState.goalDistMap ? gameState.goalDistMap[target.pos] : -1);
+        const distGoal = rawDist >= 0 ? rawDist : '--';
         locEl.textContent = `📍 現在地: ${pTheme ? pTheme.label + ' ' : ''}${getNearestCityLabel(pNode)} ／ 目的地まで残り ${distGoal}マス`;
     }
 
@@ -624,6 +644,7 @@ function openPlayerDetailModal(playerIdx) {
                 const def = CARD_DEFS[cid];
                 if (!def) return;
                 const isPassive = !!def.passive;
+                const isShop = !!(def.ecShop || def.type === 'shop');
                 const isAttack = (def.type === 'attack');
                 const moveLabel = def.goalWarp
                     ? '移動（👼目的地即ワープ）'
@@ -633,10 +654,12 @@ function openPlayerDetailModal(playerIdx) {
                     : '自動防御';
                 const badgeCls = isPassive
                     ? 'bg-sky-400/25 text-sky-200 border border-sky-300/60'
-                    : (isAttack
-                        ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50'
-                        : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50'));
-                const badgeText = isPassive ? passiveLabel : (isAttack ? '妨害・特殊' : moveLabel);
+                    : (isShop
+                        ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-300/60'
+                        : (isAttack
+                            ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50'
+                            : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50')));
+                const badgeText = isPassive ? passiveLabel : (isShop ? 'ECショップ' : (isAttack ? '妨害・特殊' : moveLabel));
 
                 const row = document.createElement('div');
                 row.className = 'bg-slate-800/95 border border-slate-700 rounded-xl p-3 flex flex-col gap-1';
@@ -715,6 +738,9 @@ function updateHUD() {
     initHudLayout();
 
     const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
+    const syncBtn = document.getElementById('btn-online-sync');
+    if (syncBtn) syncBtn.classList.toggle('hidden', !onlineActive);
+
     const cur = gameState.players[gameState.turnIndex];
     const curNode = nodes[cur.pos];
     const goalCity = cityMap[gameState.goalCityId];
@@ -731,7 +757,9 @@ function updateHUD() {
     }
     document.getElementById('hud-goal-name').textContent = goalCity ? `${goalCity.country} ${goalCity.name}` : '-';
 
-    const distToGoal = gameState.goalDistMap ? gameState.goalDistMap[cur.pos] : -1;
+    const distToGoal = (typeof getDirectionalGoalDistance === 'function')
+        ? getDirectionalGoalDistance(cur.pos, cur.prevPos)
+        : (gameState.goalDistMap ? gameState.goalDistMap[cur.pos] : -1);
     document.getElementById('hud-goal-dist').textContent = distToGoal >= 0 ? `残り ${distToGoal}マス` : '';
 
     if (curNode && typeof getCountryByGrid === 'function' && typeof COUNTRY_THEMES !== 'undefined') {
@@ -1047,6 +1075,12 @@ function showCutin({ title, desc, badge = 'SPECIAL EVENT', theme = 'gold', charT
         const closeBtn = document.getElementById('btn-cutin-close');
         if (!overlay || !card) { resolve(); return; }
 
+        const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
+        if (onlineActive && typeof document !== 'undefined' && document.hidden) {
+            setTimeout(resolve, 120);
+            return;
+        }
+
         const wrapper = card.parentElement;
         if (wrapper && wrapper !== overlay) {
             wrapper.style.maxWidth = '720px';
@@ -1099,9 +1133,11 @@ function showCutin({ title, desc, badge = 'SPECIAL EVENT', theme = 'gold', charT
         overlay.classList.remove('hidden');
 
         let finished = false;
+        let autoTimer = null;
         const done = () => {
             if (finished) return;
             finished = true;
+            if (autoTimer) clearTimeout(autoTimer);
             overlay.classList.add('hidden');
             pendingCutinResolver = null;
             resolve();
@@ -1109,9 +1145,8 @@ function showCutin({ title, desc, badge = 'SPECIAL EVENT', theme = 'gold', charT
         pendingCutinResolver = done;
 
         // オンライン対戦中は全端末のテンポを保つため、未押下でも一定時間後に自動進行（OK押下で即閉じ可）
-        const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
         const effectiveAutoMs = autoCloseMs > 0 ? autoCloseMs : (onlineActive ? 3800 : 0);
-        if (effectiveAutoMs > 0) setTimeout(done, effectiveAutoMs);
+        if (effectiveAutoMs > 0) autoTimer = setTimeout(done, effectiveAutoMs);
     });
 }
 
@@ -1128,33 +1163,45 @@ function showDialogueCutin(dialogueKey, vars, options = {}) {
 
 /**
  * ==========================================
- * 5. ルート選択・物件・対象選択・目指定・ルーレット・決算モーダル
+ * 5. ルート選択・物件・ECサイト・対象選択・目指定・ルーレット・決算モーダル
  * ==========================================
  */
 function waitForHumanRouteChoice(reachableMap, totalSteps) {
     return new Promise(resolve => {
         const panel = document.getElementById('route-choice-panel');
         const btnWrap = document.getElementById('route-choice-buttons');
-        document.getElementById('route-steps-label').textContent = `${totalSteps}マス移動（候補 ${reachableMap.size}カ所）`;
+        const stepsLabel = document.getElementById('route-steps-label');
+        const baseLabelText = `${totalSteps}マス移動（候補 ${reachableMap.size}カ所）`;
+        stepsLabel.textContent = baseLabelText;
         btnWrap.className = 'flex flex-wrap gap-1.5 max-h-32 overflow-y-auto py-1.5 px-1';
 
         const curPlayer = gameState.players[gameState.turnIndex];
         const curNode = curPlayer ? nodes[curPlayer.pos] : null;
+        const routeSession = gameSessionId;
+        const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
 
         let resolved = false;
+        let countdownTimer = null;
         const choosePath = (path, playSound = true) => {
             if (resolved) return;
             resolved = true;
+            if (countdownTimer) clearInterval(countdownTimer);
             panel.classList.add('hidden');
             pendingRouteResolver = null;
             if (playSound) { try { sfx.click(); } catch (e) {} }
             resolve(path);
         };
 
-        const list = Array.from(reachableMap.entries()).map(([nodeIdx, path]) => ({
-            nodeIdx, path, node: nodes[nodeIdx],
-            dist: gameState.goalDistMap ? gameState.goalDistMap[nodeIdx] : 999
-        })).sort((a, b) => a.dist - b.dist);
+        const list = Array.from(reachableMap.entries()).map(([nodeIdx, path]) => {
+            const endPrevIdx = (path && path.length >= 2) ? path[path.length - 2] : (curPlayer ? curPlayer.prevPos : -1);
+            const d = (typeof getDirectionalGoalDistance === 'function')
+                ? getDirectionalGoalDistance(nodeIdx, endPrevIdx)
+                : (gameState.goalDistMap ? gameState.goalDistMap[nodeIdx] : 999);
+            return {
+                nodeIdx, path, node: nodes[nodeIdx],
+                dist: d >= 0 ? d : 999
+            };
+        }).sort((a, b) => a.dist - b.dist);
 
         btnWrap.innerHTML = '';
         list.slice(0, 20).forEach(item => {
@@ -1196,6 +1243,24 @@ function waitForHumanRouteChoice(reachableMap, totalSteps) {
 
         panel.classList.remove('hidden');
         pendingRouteResolver = (path) => choosePath(path, false);
+
+        // オンライン対戦時：待機側(67秒)より先に60秒で自動確定し、全端末を同一ルートへ揃える
+        if (onlineActive && list.length > 0) {
+            let remain = 60;
+            stepsLabel.textContent = `${baseLabelText} ｜ ⏱️ 自動確定まで ${remain}秒`;
+            countdownTimer = setInterval(() => {
+                if (resolved || routeSession !== gameSessionId) {
+                    clearInterval(countdownTimer);
+                    return;
+                }
+                remain--;
+                if (remain <= 0) {
+                    choosePath(list[0].path, false);
+                } else {
+                    stepsLabel.textContent = `${baseLabelText} ｜ ⏱️ 自動確定まで ${remain}秒`;
+                }
+            }, 1000);
+        }
     });
 }
 
@@ -1211,6 +1276,14 @@ function openPropertyModal(player, cityId) {
         const moneyEl = document.getElementById('prop-player-money');
         const monoBanner = document.getElementById('prop-monopoly-banner');
         const listEl = document.getElementById('prop-list');
+        const closeBtn = document.getElementById('btn-prop-close');
+        const modalSession = gameSessionId;
+        const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
+
+        if (closeBtn && !closeBtn.dataset.baseLabel) {
+            closeBtn.dataset.baseLabel = closeBtn.textContent || '閉じる';
+        }
+        const baseCloseLabel = closeBtn ? (closeBtn.dataset.baseLabel || '閉じる') : '閉じる';
 
         let monopolyCelebrated = list.every(p => p.ownerIndex === player.index);
         countryEl.textContent = city.country;
@@ -1253,7 +1326,7 @@ function openPropertyModal(player, cityId) {
                         prop.ownerIndex = player.index;
 
                         // オンライン対戦中：他端末へ物件購入を配信
-                        if (typeof isOnlineMode === 'function' && isOnlineMode() && typeof pushOnlineAction === 'function') {
+                        if (onlineActive && typeof pushOnlineAction === 'function') {
                             pushOnlineAction('BUY_PROP', { cityId, propIdx });
                         }
 
@@ -1278,14 +1351,354 @@ function openPropertyModal(player, cityId) {
 
         renderProps();
         modal.classList.remove('hidden');
-        pendingPropResolver = () => {
+
+        let finished = false;
+        let countdownTimer = null;
+        const finishModal = () => {
+            if (finished) return;
+            finished = true;
+            if (countdownTimer) clearInterval(countdownTimer);
+            if (closeBtn) closeBtn.textContent = baseCloseLabel;
             modal.classList.add('hidden');
             pendingPropResolver = null;
-            if (typeof isOnlineMode === 'function' && isOnlineMode() && typeof pushOnlineAction === 'function') {
+            if (onlineActive && modalSession === gameSessionId && typeof pushOnlineAction === 'function') {
                 pushOnlineAction('END_PROP', { cityId });
             }
             resolve();
         };
+        pendingPropResolver = finishModal;
+
+        // オンライン対戦時：待機側(67秒)より先に60秒で自動終了し、END_PROPを確実に送信
+        if (onlineActive) {
+            let remain = 60;
+            if (closeBtn) closeBtn.textContent = `${baseCloseLabel}（自動終了 ${remain}秒）`;
+            countdownTimer = setInterval(() => {
+                if (finished || modalSession !== gameSessionId) {
+                    clearInterval(countdownTimer);
+                    if (closeBtn) closeBtn.textContent = baseCloseLabel;
+                    return;
+                }
+                remain--;
+                if (remain <= 0) {
+                    finishModal();
+                } else if (closeBtn) {
+                    closeBtn.textContent = `${baseCloseLabel}（自動終了 ${remain}秒）`;
+                }
+            }, 1000);
+        }
+    });
+}
+
+// 物件ECサイトカード専用：全都市の物件を所持金に応じてリモート購入できるモーダル
+function openEcShopModal(player) {
+    return new Promise(resolve => {
+        let modal = document.getElementById('ec-shop-modal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'ec-shop-modal';
+            modal.className = 'hidden fixed inset-0 z-[210] flex items-center justify-center p-3 sm:p-5 bg-slate-950/85 backdrop-blur-md';
+            document.body.appendChild(modal);
+        }
+
+        const modalSession = gameSessionId;
+        const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
+        const countries = ['ALL', ...Array.from(new Set(CITIES.map(c => c.country)))];
+        const fereName = (typeof CHAR_NAMES !== 'undefined' && CHAR_NAMES.fere) ? CHAR_NAMES.fere : 'フェレ';
+
+        let selectedCountry = 'ALL';
+        let filterMode = 'affordable'; // 'affordable' | 'available' | 'all'
+        let sortMode = 'rate_desc';    // 'rate_desc' | 'price_asc' | 'price_desc' | 'city'
+        let searchQuery = '';
+        let sessionBoughtCount = 0;
+        let sessionSpent = 0;
+
+        modal.innerHTML = `
+            <div class="w-full max-w-5xl max-h-[90vh] bg-slate-900 border-2 border-emerald-400 rounded-3xl p-4 sm:p-5 shadow-[0_0_55px_rgba(52,211,153,0.4)] flex flex-col gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-700/80">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="w-12 h-12 rounded-2xl bg-slate-950 border-2 border-emerald-400/75 p-0.5 shrink-0 overflow-hidden">${typeof getCharacterSVG === 'function' ? getCharacterSVG('fere') : '🛒'}</div>
+                        <div class="min-w-0">
+                            <div class="text-[11px] font-black text-emerald-300 tracking-wide">🐾 ${fereName}の特設ネットショップ「時代はネットショッピングだよ♠」</div>
+                            <h3 class="text-lg sm:text-xl font-black text-white truncate">🛒 物件ECサイト（全都市リモート購入）</h3>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <div class="bg-slate-950/90 border border-emerald-400/50 rounded-xl px-3 py-1.5 text-right">
+                            <div class="text-[10px] font-bold text-slate-400">所持金</div>
+                            <div id="ec-player-money" class="text-sm sm:text-base font-black text-emerald-300">-</div>
+                        </div>
+                        <button type="button" id="btn-ec-close" class="game-btn px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs sm:text-sm shrink-0">買い物を終了</button>
+                    </div>
+                </div>
+
+                <div class="flex flex-col gap-2 bg-slate-800/75 border border-slate-700 rounded-2xl p-2.5 sm:p-3">
+                    <div id="ec-country-tabs" class="flex flex-wrap items-center gap-1.5"></div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <div id="ec-filter-btns" class="flex flex-wrap items-center gap-1"></div>
+                        <select id="ec-sort-select" class="bg-slate-950 border border-slate-600 rounded-xl px-2.5 py-1.5 text-xs font-bold text-amber-300 outline-none">
+                            <option value="rate_desc">収益率が高い順</option>
+                            <option value="price_asc">価格が安い順</option>
+                            <option value="price_desc">価格が高い順</option>
+                            <option value="city">都市順</option>
+                        </select>
+                        <input id="ec-search-input" type="text" placeholder="都市名・物件名で検索..." class="flex-1 min-w-[140px] bg-slate-950 border border-slate-600 focus:border-emerald-400 rounded-xl px-3 py-1.5 text-xs font-bold text-white outline-none" />
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-300 px-0.5">
+                        <span id="ec-result-count">0件表示</span>
+                        <span id="ec-cart-summary" class="text-amber-300">今回の購入: 0件（0万円）</span>
+                    </div>
+                </div>
+
+                <div id="ec-prop-list" class="flex-1 min-h-[220px] max-h-[52vh] overflow-y-auto space-y-2 pr-1"></div>
+            </div>
+        `;
+
+        const moneyEl = modal.querySelector('#ec-player-money');
+        const countryTabsEl = modal.querySelector('#ec-country-tabs');
+        const filterBtnsEl = modal.querySelector('#ec-filter-btns');
+        const sortSelect = modal.querySelector('#ec-sort-select');
+        const searchInput = modal.querySelector('#ec-search-input');
+        const countEl = modal.querySelector('#ec-result-count');
+        const cartEl = modal.querySelector('#ec-cart-summary');
+        const listEl = modal.querySelector('#ec-prop-list');
+        const closeBtn = modal.querySelector('#btn-ec-close');
+        const baseCloseLabel = '買い物を終了';
+
+        const renderControls = () => {
+            countryTabsEl.innerHTML = '';
+            countries.forEach(country => {
+                const active = (selectedCountry === country);
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `px-2.5 py-1 rounded-xl text-xs font-black transition-all ${active ? 'bg-emerald-400 text-slate-950 shadow' : 'bg-slate-900/90 text-slate-300 border border-slate-700 hover:text-white'}`;
+                btn.textContent = country === 'ALL' ? '🌏 全エリア' : country;
+                btn.onclick = () => {
+                    sfx.click();
+                    selectedCountry = country;
+                    renderControls();
+                    renderList();
+                };
+                countryTabsEl.appendChild(btn);
+            });
+
+            const filters = [
+                { id: 'affordable', label: '💰 購入可能のみ' },
+                { id: 'available',  label: '🏷️ 未所有のみ' },
+                { id: 'all',        label: '📋 すべて' }
+            ];
+            filterBtnsEl.innerHTML = '';
+            filters.forEach(f => {
+                const active = (filterMode === f.id);
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `px-2.5 py-1 rounded-xl text-xs font-black ${active ? 'bg-cyan-400 text-slate-950' : 'bg-slate-900 text-slate-300 border border-slate-700 hover:text-white'}`;
+                btn.textContent = f.label;
+                btn.onclick = () => {
+                    sfx.click();
+                    filterMode = f.id;
+                    renderControls();
+                    renderList();
+                };
+                filterBtnsEl.appendChild(btn);
+            });
+        };
+
+        const renderList = () => {
+            if (moneyEl) {
+                moneyEl.textContent = formatMoney(player.money);
+                moneyEl.className = `text-sm sm:text-base font-black ${player.money >= 0 ? 'text-emerald-300' : 'text-rose-400'}`;
+            }
+            if (cartEl) {
+                cartEl.textContent = `今回の購入: ${sessionBoughtCount}件（${formatMoney(sessionSpent)}）`;
+            }
+
+            const q = searchQuery.trim().toLowerCase();
+            const rows = [];
+
+            CITIES.forEach((city, cityOrder) => {
+                if (selectedCountry !== 'ALL' && city.country !== selectedCountry) return;
+                const cityList = gameState.properties[city.id];
+                if (!Array.isArray(cityList)) return;
+
+                const myOwnedInCity = cityList.filter(p => p.ownerIndex === player.index).length;
+                const unownedInCity = cityList.filter(p => p.ownerIndex === null || p.ownerIndex === undefined).length;
+                const isMonopolyReach = (myOwnedInCity + 1 === cityList.length && unownedInCity === 1);
+
+                cityList.forEach((prop, propIdx) => {
+                    const isOwned = (prop.ownerIndex !== null && prop.ownerIndex !== undefined);
+                    const canBuy = !isOwned && player.money >= prop.price;
+
+                    if (filterMode === 'affordable' && !canBuy) return;
+                    if (filterMode === 'available' && isOwned) return;
+
+                    if (q) {
+                        const hay = `${city.country} ${city.name} ${prop.name}`.toLowerCase();
+                        if (!hay.includes(q)) return;
+                    }
+
+                    rows.push({
+                        city,
+                        cityOrder,
+                        cityList,
+                        prop,
+                        propIdx,
+                        isOwned,
+                        canBuy,
+                        isMonopolyReach
+                    });
+                });
+            });
+
+            rows.sort((a, b) => {
+                if (sortMode === 'rate_desc') {
+                    if (b.prop.rate !== a.prop.rate) return b.prop.rate - a.prop.rate;
+                    return a.prop.price - b.prop.price;
+                }
+                if (sortMode === 'price_asc') {
+                    if (a.prop.price !== b.prop.price) return a.prop.price - b.prop.price;
+                    return b.prop.rate - a.prop.rate;
+                }
+                if (sortMode === 'price_desc') {
+                    if (b.prop.price !== a.prop.price) return b.prop.price - a.prop.price;
+                    return b.prop.rate - a.prop.rate;
+                }
+                if (a.cityOrder !== b.cityOrder) return a.cityOrder - b.cityOrder;
+                return a.propIdx - b.propIdx;
+            });
+
+            if (countEl) {
+                countEl.textContent = `${rows.length}件表示`;
+            }
+
+            listEl.innerHTML = '';
+            if (rows.length === 0) {
+                listEl.innerHTML = `
+                    <div class="text-center text-slate-400 text-sm py-10">
+                        条件に一致する物件がありません。<br>
+                        <span class="text-xs text-slate-500">フィルターを「未所有のみ」や「全エリア」に切り替えてみてください。</span>
+                    </div>
+                `;
+                return;
+            }
+
+            rows.forEach(({ city, cityList, prop, propIdx, isOwned, canBuy, isMonopolyReach }) => {
+                const owner = isOwned ? gameState.players[prop.ownerIndex] : null;
+                const ownerCol = owner ? (KART_COLORS.find(c => c.id === owner.colorId) || KART_COLORS[0]) : null;
+                const halfRev = Math.round(prop.price * prop.rate * 0.5);
+
+                const row = document.createElement('div');
+                row.className = `rounded-2xl border p-3 flex items-center justify-between gap-2 ${canBuy ? 'bg-slate-800/95 border-slate-700 hover:border-emerald-400/70' : 'bg-slate-800/55 border-slate-800 opacity-85'}`;
+                if (ownerCol) {
+                    row.style.borderLeftWidth = '5px';
+                    row.style.borderLeftColor = ownerCol.hex;
+                }
+
+                row.innerHTML = `
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="px-1.5 py-0.5 rounded-md bg-slate-950/90 border border-slate-700 text-[10px] font-black text-cyan-200 shrink-0">${city.country} ${city.name}</span>
+                            <span class="font-black text-sm text-white truncate">${prop.name}</span>
+                            ${!isOwned && isMonopolyReach ? '<span class="px-1.5 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-black shrink-0">👑あと1件で独占!</span>' : ''}
+                        </div>
+                        <div class="text-xs text-slate-300 mt-1">
+                            価格: <span class="text-amber-300 font-bold">${formatMoney(prop.price)}</span>
+                            ／ 年間収益率: <span class="text-cyan-300 font-bold">${Math.round(prop.rate * 100)}%</span>
+                            （半期 <span class="text-emerald-300 font-bold">+${formatMoney(halfRev)}</span>）
+                        </div>
+                        ${owner ? `<div class="text-[11px] font-bold mt-0.5" style="color:${ownerCol.light}">所有: ${owner.name}</div>` : ''}
+                    </div>
+                `;
+
+                if (!isOwned) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.disabled = !canBuy;
+                    btn.className = 'game-btn px-3.5 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-black text-xs shrink-0';
+                    btn.textContent = '購入';
+                    btn.onclick = async () => {
+                        if (player.money < prop.price || prop.ownerIndex !== null) return;
+                        const wasMonopoly = cityList.every(p => p.ownerIndex === player.index);
+                        player.money -= prop.price;
+                        prop.ownerIndex = player.index;
+                        sessionBoughtCount++;
+                        sessionSpent += prop.price;
+
+                        // オンライン対戦中：他端末へ物件購入を配信
+                        if (onlineActive && typeof pushOnlineAction === 'function') {
+                            pushOnlineAction('BUY_PROP', { cityId: city.id, propIdx });
+                        }
+
+                        sfx.coin();
+                        showFloatingMoney(-prop.price);
+                        rebuildPropertyFlags();
+                        updateHUD();
+                        renderList();
+
+                        if (!wasMonopoly && cityList.every(p => p.ownerIndex === player.index)) {
+                            await celebrateCityMonopoly(player, city.id);
+                        }
+                    };
+                    row.appendChild(btn);
+                } else {
+                    const badge = document.createElement('span');
+                    badge.className = 'px-2.5 py-1 rounded-xl bg-slate-700 text-slate-300 text-[11px] font-bold shrink-0';
+                    badge.textContent = prop.ownerIndex === player.index ? '所有済' : '売切';
+                    row.appendChild(badge);
+                }
+                listEl.appendChild(row);
+            });
+        };
+
+        sortSelect.addEventListener('change', (e) => {
+            sortMode = e.target.value;
+            renderList();
+        });
+        searchInput.addEventListener('input', (e) => {
+            searchQuery = e.target.value;
+            renderList();
+        });
+
+        let finished = false;
+        let countdownTimer = null;
+        const finishModal = () => {
+            if (finished) return;
+            finished = true;
+            if (countdownTimer) clearInterval(countdownTimer);
+            modal.classList.add('hidden');
+            pendingPropResolver = null;
+            if (onlineActive && modalSession === gameSessionId && typeof pushOnlineAction === 'function') {
+                pushOnlineAction('END_PROP', { cityId: 'ecshop' });
+            }
+            resolve();
+        };
+
+        closeBtn.addEventListener('click', () => {
+            sfx.click();
+            finishModal();
+        });
+        pendingPropResolver = finishModal;
+
+        renderControls();
+        renderList();
+        modal.classList.remove('hidden');
+
+        // オンライン対戦時：待機側(67秒)より先に60秒で自動終了し、END_PROPを確実に送信
+        if (onlineActive) {
+            let remain = 60;
+            closeBtn.textContent = `${baseCloseLabel}（自動終了 ${remain}秒）`;
+            countdownTimer = setInterval(() => {
+                if (finished || modalSession !== gameSessionId) {
+                    clearInterval(countdownTimer);
+                    return;
+                }
+                remain--;
+                if (remain <= 0) {
+                    finishModal();
+                } else {
+                    closeBtn.textContent = `${baseCloseLabel}（自動終了 ${remain}秒）`;
+                }
+            }, 1000);
+        }
     });
 }
 
@@ -1310,7 +1723,10 @@ function openTargetModal(player, def) {
                 const isNoahProtected = !isSelf && (typeof hasActiveNoah === 'function' && hasActiveNoah(target));
                 const noahUntil = (isNoahProtected && typeof getNoahUntilLabel === 'function') ? getNoahUntilLabel(target) : '';
                 const stealAmt = target.money > 0 ? Math.floor(target.money * 0.25) : 0;
-                const distGoal = gameState.goalDistMap ? gameState.goalDistMap[target.pos] : '--';
+                const rawDist = (typeof getDirectionalGoalDistance === 'function')
+                    ? getDirectionalGoalDistance(target.pos, target.prevPos)
+                    : (gameState.goalDistMap ? gameState.goalDistMap[target.pos] : -1);
+                const distGoal = rawDist >= 0 ? rawDist : '--';
 
                 let subText = `現金: ${formatMoney(target.money)} ／ 目的地まで残${distGoal}マス`;
                 let canSelect = true;
@@ -1448,7 +1864,9 @@ function openFixedDiceModal(player, def) {
         const descEl = document.getElementById('target-modal-desc');
         const listEl = document.getElementById('target-list');
 
-        const distGoal = gameState.goalDistMap ? gameState.goalDistMap[player.pos] : -1;
+        const distGoal = (typeof getDirectionalGoalDistance === 'function')
+            ? getDirectionalGoalDistance(player.pos, player.prevPos)
+            : (gameState.goalDistMap ? gameState.goalDistMap[player.pos] : -1);
         const goalCity = cityMap[gameState.goalCityId];
         const goalNodeIdx = goalCity ? goalCity.nodeIndex : -1;
 
@@ -1501,6 +1919,16 @@ function openFixedDiceModal(player, def) {
 
 // ギャンブルマン用：ルーレット演出（1〜36回転→停止・偶数2倍／奇数半分）
 async function runGambleRoulette(playerName, currentMoney, sessionId = null) {
+    // 結果に直結する出目はシード同期乱数を使用（裏タブ時でも必ず同一消費）
+    const rnd = (typeof gameRandom === 'function') ? gameRandom() : Math.random();
+    const finalRoll = 1 + Math.floor(rnd * 36);
+    const isEven = (finalRoll % 2 === 0);
+
+    const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
+    if (onlineActive && typeof document !== 'undefined' && document.hidden) {
+        return { roll: finalRoll, isEven };
+    }
+
     let modal = document.getElementById('gamble-roulette-modal');
     if (!modal) {
         modal = document.createElement('div');
@@ -1537,11 +1965,6 @@ async function runGambleRoulette(playerName, currentMoney, sessionId = null) {
         statusEl.textContent = '運命のルーレット回転中...';
     }
 
-    // 結果に直結する出目はシード同期乱数を使用
-    const rnd = (typeof gameRandom === 'function') ? gameRandom() : Math.random();
-    const finalRoll = 1 + Math.floor(rnd * 36);
-    const isEven = (finalRoll % 2 === 0);
-
     modal.classList.remove('hidden');
 
     const delays = [45, 50, 55, 60, 65, 75, 85, 100, 120, 145, 175, 220];
@@ -1550,6 +1973,7 @@ async function runGambleRoulette(playerName, currentMoney, sessionId = null) {
             modal.classList.add('hidden');
             return null;
         }
+        if (onlineActive && typeof document !== 'undefined' && document.hidden) break;
         const fake = 1 + Math.floor(Math.random() * 36);
         const fakeEven = (fake % 2 === 0);
         sfx.dice();
@@ -1594,7 +2018,9 @@ async function runGambleRoulette(playerName, currentMoney, sessionId = null) {
         statusEl.textContent = isEven ? '📈 偶数大当たり！所持金が2倍!!' : '📉 奇数ハズレ… 所持金が半分に…';
     }
 
-    await sleep(1100);
+    if (!(onlineActive && typeof document !== 'undefined' && document.hidden)) {
+        await sleep(1100);
+    }
     modal.classList.add('hidden');
     return { roll: finalRoll, isEven };
 }
@@ -1707,18 +2133,21 @@ function openSettlementModal(isFinalYear, isPreview = false, period = 'second') 
         modal.classList.remove('hidden');
 
         let settled = false;
+        let autoTimer = null;
         const done = () => {
             if (settled) return;
             settled = true;
+            if (autoTimer) clearTimeout(autoTimer);
             modal.classList.add('hidden');
             pendingSettlementResolver = null;
             resolve();
         };
         pendingSettlementResolver = done;
 
-        // オンライン対戦中の途中決算は5.5秒後に自動進行（ボタン押下で即進行も可）
+        // オンライン対戦中の途中決算は5.5秒後に自動進行（裏タブ時は即追従・ボタン押下で即進行も可）
         if (!isPreview && !isFinalYear && typeof isOnlineMode === 'function' && isOnlineMode()) {
-            setTimeout(done, 5500);
+            const delayMs = (typeof document !== 'undefined' && document.hidden) ? 250 : 5500;
+            autoTimer = setTimeout(done, delayMs);
         }
     });
 }
