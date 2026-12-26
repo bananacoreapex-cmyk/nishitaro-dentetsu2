@@ -12,6 +12,8 @@ const airports = [];  // 国際空港リスト
 
 // 経路探索キー用の安全幅（最大16,383マスまで対応）
 const NODE_STRIDE = 16384;
+let _cachedGoalDirTargetIdx = -1;
+let _cachedGoalDirDistMap = null;
 
 // グリッド全体のワールド中心座標
 const WORLD_CENTER_X = ((GRID_BOUNDS.minGx + GRID_BOUNDS.maxGx) * 0.5) * GRID_UNIT;
@@ -22,6 +24,8 @@ function buildWorldGraph() {
     railEdges.length = 0;
     airports.length = 0;
     Object.keys(cityMap).forEach(k => delete cityMap[k]);
+    _cachedGoalDirTargetIdx = -1;
+    _cachedGoalDirDistMap = null;
 
     const anchorMap = {};
     const coordToNodeIdx = new Map();
@@ -200,6 +204,91 @@ function computeDistanceMap(targetNodeIdx) {
     return dist;
 }
 
+// 進行方向（直前マスへのUターン禁止・行き止まりのみ折り返し可）を考慮した距離マップを逆BFSで構築
+function computeDirectionalDistanceMap(targetNodeIdx) {
+    const distMap = new Map();
+    const targetNode = nodes[targetNodeIdx];
+    if (!targetNode) return distMap;
+
+    const queueW = [];
+    const queueV = [];
+    const queueD = [];
+
+    // 目的地マスにいる状態は、どの向きから来ても残0マス
+    const tNbrs = targetNode.neighbors;
+    for (let i = 0; i < tNbrs.length; i++) {
+        const u = tNbrs[i];
+        const key = targetNodeIdx * NODE_STRIDE + u;
+        if (!distMap.has(key)) {
+            distMap.set(key, 0);
+            queueW.push(targetNodeIdx);
+            queueV.push(u);
+            queueD.push(0);
+        }
+    }
+
+    let head = 0;
+    while (head < queueW.length) {
+        const w = queueW[head];
+        const v = queueV[head];
+        const d = queueD[head];
+        head++;
+
+        const vNode = nodes[v];
+        if (!vNode) continue;
+        const vNbrs = vNode.neighbors;
+        const canTurnAround = (vNbrs.length <= 1);
+        const nd = d + 1;
+
+        for (let i = 0; i < vNbrs.length; i++) {
+            const u = vNbrs[i];
+            if (!canTurnAround && u === w) continue;
+            const key = v * NODE_STRIDE + u;
+            if (!distMap.has(key)) {
+                distMap.set(key, nd);
+                queueW.push(v);
+                queueV.push(u);
+                queueD.push(nd);
+            }
+        }
+    }
+    return distMap;
+}
+
+// プレイヤーの現在マス(nodeIdx)と向き(prevNodeIdx)から目的地までの残りマス数を返す
+function getDirectionalGoalDistance(nodeIdx, prevNodeIdx = -1) {
+    if (nodeIdx === null || nodeIdx === undefined || nodeIdx < 0) return -1;
+    const goalCity = (typeof gameState !== 'undefined' && gameState.goalCityId)
+        ? cityMap[gameState.goalCityId]
+        : null;
+    if (!goalCity) return -1;
+
+    const goalNodeIdx = goalCity.nodeIndex;
+    if (nodeIdx === goalNodeIdx) return 0;
+
+    // 向き制限なし（開始直後・ワープ直後など）は無向最短距離と一致
+    if (prevNodeIdx === null || prevNodeIdx === undefined || prevNodeIdx < 0) {
+        return (gameState.goalDistMap && gameState.goalDistMap[nodeIdx] >= 0)
+            ? gameState.goalDistMap[nodeIdx]
+            : -1;
+    }
+
+    if (_cachedGoalDirTargetIdx !== goalNodeIdx || !_cachedGoalDirDistMap) {
+        _cachedGoalDirTargetIdx = goalNodeIdx;
+        _cachedGoalDirDistMap = computeDirectionalDistanceMap(goalNodeIdx);
+    }
+
+    const key = nodeIdx * NODE_STRIDE + prevNodeIdx;
+    if (_cachedGoalDirDistMap.has(key)) {
+        return _cachedGoalDirDistMap.get(key);
+    }
+
+    // prevNodeIdx が隣接ノードでない場合は通常距離へフォールバック
+    return (gameState.goalDistMap && gameState.goalDistMap[nodeIdx] >= 0)
+        ? gameState.goalDistMap[nodeIdx]
+        : -1;
+}
+
 // レイヤーDPによる高速到達経路探索
 function findReachablePaths(startIdx, steps, initialPrevIdx) {
     let layer = new Map();
@@ -278,12 +367,59 @@ let zoomFactor = 1.0;
 let cameraOrbitYaw = 0.0;
 let cameraOrbitPitch = 0.72;
 let cameraTargetPos = new THREE.Vector3(24 * GRID_UNIT, 2, 0 * GRID_UNIT);
+let cameraPanOffset = new THREE.Vector3(0, 0, 0);
 let cameraShake = 0;
 
-// ドラッグ・クリック判定
+// ドラッグ・クリック・キーボードパン判定
 let isPointerDown = false;
+let dragMode = null; // 'pan' | 'orbit'
 let pointerDownX = 0, pointerDownY = 0;
 let lastPointerX = 0, lastPointerY = 0;
+let lastAnimTime = 0;
+let lastPanAnchorKey = '';
+let lastPanCameraMode = cameraMode;
+const pressedPanKeys = {
+    ArrowUp: false,
+    ArrowDown: false,
+    ArrowLeft: false,
+    ArrowRight: false
+};
+let isPanShiftHeld = false;
+
+function resetCameraPan() {
+    cameraPanOffset.set(0, 0, 0);
+}
+
+function getCurrentCameraBaseDist() {
+    if (!gameState.running) return 235;
+    if (activeFlightState) return 52;
+    if (cameraMode === 'overview') return 330;
+    return (cameraMode === 'wide') ? 76 : 30;
+}
+
+function applyCameraPanDelta(rightDist, forwardDist) {
+    const forwardX = -Math.sin(cameraOrbitYaw);
+    const forwardZ = -Math.cos(cameraOrbitYaw);
+    const rightX = Math.cos(cameraOrbitYaw);
+    const rightZ = -Math.sin(cameraOrbitYaw);
+
+    cameraPanOffset.x += rightX * rightDist + forwardX * forwardDist;
+    cameraPanOffset.z += rightZ * rightDist + forwardZ * forwardDist;
+}
+
+function isBlockingModalOpenForKeys() {
+    const ids = [
+        'property-modal', 'ec-shop-modal', 'card-modal', 'target-modal',
+        'flight-modal', 'settlement-modal', 'cutin-overlay',
+        'player-detail-modal', 'gamble-roulette-modal',
+        'demo-modal', 'online-lobby-modal'
+    ];
+    for (let i = 0; i < ids.length; i++) {
+        const el = document.getElementById(ids[i]);
+        if (el && !el.classList.contains('hidden')) return true;
+    }
+    return false;
+}
 
 // 全7カ国の陸地ポリゴン定義（themeId で COUNTRY_THEMES と連携・ミニマップでも共通利用）
 const LAND_POLYGONS = [
@@ -1422,7 +1558,7 @@ function buildLocalLandmarks() {
         addPalmTree(g, 2.0, 0.4, 1.0);
     });
 
-    // =========================================================================
+// =========================================================================
     // 🇰🇷 韓国（7カ所）
     // =========================================================================
 
@@ -2963,13 +3099,20 @@ function pickChoiceAtClientPos(clientX, clientY) {
 function setupCameraControls(dom) {
     let hasDragged = false;
 
+    // 右ドラッグでの角度回転時にコンテキストメニューを出さない
+    dom.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+    });
+
     dom.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 && e.button !== 2) return;
         isPointerDown = true;
         hasDragged = false;
+        dragMode = (e.button === 2 || e.shiftKey) ? 'orbit' : 'pan';
         pointerDownX = lastPointerX = e.clientX;
         pointerDownY = lastPointerY = e.clientY;
     });
+
     window.addEventListener('mousemove', (e) => {
         if (isPointerDown) {
             const totalMove = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
@@ -2979,8 +3122,15 @@ function setupCameraControls(dom) {
             const dy = e.clientY - lastPointerY;
             lastPointerX = e.clientX;
             lastPointerY = e.clientY;
-            cameraOrbitYaw -= dx * 0.0065;
-            cameraOrbitPitch = Math.max(0.28, Math.min(1.38, cameraOrbitPitch + dy * 0.005));
+
+            if (dragMode === 'pan' && gameState.running && !activeFlightState) {
+                const panScale = getCurrentCameraBaseDist() * zoomFactor * 0.0018;
+                applyCameraPanDelta(-dx * panScale, dy * panScale);
+                dom.style.cursor = 'grabbing';
+            } else {
+                cameraOrbitYaw -= dx * 0.0065;
+                cameraOrbitPitch = Math.max(0.28, Math.min(1.38, cameraOrbitPitch + dy * 0.005));
+            }
             return;
         }
 
@@ -2994,12 +3144,17 @@ function setupCameraControls(dom) {
             dom.style.cursor = '';
         }
     });
+
     window.addEventListener('mouseup', (e) => {
         if (!isPointerDown) return;
+        const wasPan = (dragMode === 'pan');
         isPointerDown = false;
+        dragMode = null;
+        dom.style.cursor = '';
         const moveDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
-        if (moveDist < 14) handleCanvasTap(e.clientX, e.clientY);
+        if (wasPan && moveDist < 14) handleCanvasTap(e.clientX, e.clientY);
     });
+
     dom.addEventListener('wheel', (e) => {
         e.preventDefault();
         const delta = e.deltaY > 0 ? 1.12 : 0.89;
@@ -3010,10 +3165,12 @@ function setupCameraControls(dom) {
         if (e.touches.length === 1) {
             isPointerDown = true;
             hasDragged = false;
+            dragMode = 'pan';
             pointerDownX = lastPointerX = e.touches[0].clientX;
             pointerDownY = lastPointerY = e.touches[0].clientY;
         }
     }, { passive: true });
+
     dom.addEventListener('touchmove', (e) => {
         if (!isPointerDown || e.touches.length !== 1) return;
         const totalMove = Math.hypot(e.touches[0].clientX - pointerDownX, e.touches[0].clientY - pointerDownY);
@@ -3023,16 +3180,56 @@ function setupCameraControls(dom) {
         const dy = e.touches[0].clientY - lastPointerY;
         lastPointerX = e.touches[0].clientX;
         lastPointerY = e.touches[0].clientY;
-        cameraOrbitYaw -= dx * 0.007;
-        cameraOrbitPitch = Math.max(0.28, Math.min(1.38, cameraOrbitPitch + dy * 0.005));
+
+        if (gameState.running && !activeFlightState) {
+            const panScale = getCurrentCameraBaseDist() * zoomFactor * 0.0020;
+            applyCameraPanDelta(-dx * panScale, dy * panScale);
+        } else {
+            cameraOrbitYaw -= dx * 0.007;
+            cameraOrbitPitch = Math.max(0.28, Math.min(1.38, cameraOrbitPitch + dy * 0.005));
+        }
     }, { passive: true });
+
     dom.addEventListener('touchend', (e) => {
         if (!isPointerDown) return;
         isPointerDown = false;
+        dragMode = null;
         const touch = e.changedTouches[0];
         if (touch && Math.hypot(touch.clientX - pointerDownX, touch.clientY - pointerDownY) < 18) {
             handleCanvasTap(touch.clientX, touch.clientY);
         }
+    });
+
+    // キーボード矢印キーによる上下左右マップスクロール（Homeキーでプレイヤー位置へ復帰）
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Shift') isPanShiftHeld = true;
+        if (!gameState.running || activeFlightState) return;
+
+        const active = document.activeElement;
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) {
+            return;
+        }
+        if (isBlockingModalOpenForKeys()) return;
+
+        if (e.key in pressedPanKeys) {
+            pressedPanKeys[e.key] = true;
+            e.preventDefault();
+        } else if (e.key === 'Home') {
+            resetCameraPan();
+            e.preventDefault();
+        }
+    });
+
+    window.addEventListener('keyup', (e) => {
+        if (e.key === 'Shift') isPanShiftHeld = false;
+        if (e.key in pressedPanKeys) {
+            pressedPanKeys[e.key] = false;
+        }
+    });
+
+    window.addEventListener('blur', () => {
+        isPanShiftHeld = false;
+        Object.keys(pressedPanKeys).forEach(k => { pressedPanKeys[k] = false; });
     });
 }
 
@@ -3061,6 +3258,8 @@ function animate() {
     if (!renderer || !scene || !camera) return;
 
     const t = performance.now() * 0.001;
+    const dt = lastAnimTime ? Math.min(0.05, Math.max(0.001, t - lastAnimTime)) : 0.016;
+    lastAnimTime = t;
 
     if (goalBeaconGroup && goalBeaconGroup.userData.star) {
         goalBeaconGroup.userData.star.rotation.y = t * 2.2;
@@ -3162,29 +3361,63 @@ function animate() {
         }
     }
 
-    // カメラ追従（追跡 / 引きカメラ / 全体俯瞰）
+    // カメラ追従（追跡 / 引きカメラ / 全体俯瞰 ＋ ドラッグ＆矢印キーパン移動）
     let desiredTarget = new THREE.Vector3(WORLD_CENTER_X, 1.5, WORLD_CENTER_Z);
-    let baseDist = 250;
+    let baseDist = getCurrentCameraBaseDist();
 
-    if (!gameState.running) {
-        cameraOrbitYaw = t * 0.08;
-        desiredTarget.set(WORLD_CENTER_X + 18, 2, WORLD_CENTER_Z - 12);
-        baseDist = 235;
-    } else if (activeFlightState) {
-        desiredTarget.set(activeFlightState.x, activeFlightState.y * 0.5, activeFlightState.z);
-        baseDist = 52;
-    } else if (cameraMode === 'overview') {
-        desiredTarget.set(WORLD_CENTER_X, 1.5, WORLD_CENTER_Z);
-        baseDist = 330;
-    } else {
-        const cur = gameState.players[gameState.turnIndex];
-        if (cur && cur.kartObj) {
-            desiredTarget.copy(cur.kartObj.group.position);
-        }
-        baseDist = (cameraMode === 'wide') ? 76 : 30;
+    if (cameraMode !== lastPanCameraMode) {
+        lastPanCameraMode = cameraMode;
+        resetCameraPan();
     }
 
-    cameraTargetPos.lerp(desiredTarget, 0.08);
+    if (!gameState.running) {
+        resetCameraPan();
+        cameraOrbitYaw = t * 0.08;
+        desiredTarget.set(WORLD_CENTER_X + 18, 2, WORLD_CENTER_Z - 12);
+    } else if (activeFlightState) {
+        resetCameraPan();
+        desiredTarget.set(activeFlightState.x, activeFlightState.y * 0.5, activeFlightState.z);
+    } else {
+        const cur = gameState.players[gameState.turnIndex];
+        const anchorKey = cur ? `${gameState.turnIndex}:${cur.pos}` : '';
+        if (anchorKey !== lastPanAnchorKey) {
+            lastPanAnchorKey = anchorKey;
+            resetCameraPan();
+        }
+
+        if (cameraMode === 'overview') {
+            desiredTarget.set(WORLD_CENTER_X, 1.5, WORLD_CENTER_Z);
+        } else if (cur && cur.kartObj) {
+            desiredTarget.copy(cur.kartObj.group.position);
+        }
+
+        // 矢印キー押下中のパン移動（Shiftで2倍速）
+        const keyH = (pressedPanKeys.ArrowRight ? 1 : 0) - (pressedPanKeys.ArrowLeft ? 1 : 0);
+        const keyV = (pressedPanKeys.ArrowUp ? 1 : 0) - (pressedPanKeys.ArrowDown ? 1 : 0);
+        if (keyH !== 0 || keyV !== 0) {
+            const keySpeed = baseDist * zoomFactor * (isPanShiftHeld ? 1.9 : 0.95) * dt;
+            applyCameraPanDelta(keyH * keySpeed, keyV * keySpeed);
+        }
+
+        // マップ範囲外へ飛び出しすぎないようクランプ
+        const minWorldX = (GRID_BOUNDS.minGx - 8) * GRID_UNIT;
+        const maxWorldX = (GRID_BOUNDS.maxGx + 8) * GRID_UNIT;
+        const minWorldZ = (GRID_BOUNDS.minGz - 8) * GRID_UNIT;
+        const maxWorldZ = (GRID_BOUNDS.maxGz + 8) * GRID_UNIT;
+
+        const targetX = Math.max(minWorldX, Math.min(maxWorldX, desiredTarget.x + cameraPanOffset.x));
+        const targetZ = Math.max(minWorldZ, Math.min(maxWorldZ, desiredTarget.z + cameraPanOffset.z));
+        cameraPanOffset.x = targetX - desiredTarget.x;
+        cameraPanOffset.z = targetZ - desiredTarget.z;
+
+        desiredTarget.x = targetX;
+        desiredTarget.z = targetZ;
+    }
+
+    const isActivelyPanning = (isPointerDown && dragMode === 'pan') ||
+        pressedPanKeys.ArrowUp || pressedPanKeys.ArrowDown ||
+        pressedPanKeys.ArrowLeft || pressedPanKeys.ArrowRight;
+    cameraTargetPos.lerp(desiredTarget, isActivelyPanning ? 0.30 : 0.08);
 
     // 所在国に応じた環境フォグ色＆季節パーティクルの動的切替
     const focusThemeId = (gameState.running && cameraMode !== 'overview')
