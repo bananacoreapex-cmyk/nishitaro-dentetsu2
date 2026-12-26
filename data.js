@@ -27,7 +27,8 @@ const CHAR_NAMES = {
     angel:      '留目さん',
     gambleman:  '萱野',
     jiji:       'ジジ',
-    noah:       'NoaH'
+    noah:       'NoaH',
+    fere:       'フェレン'
 };
 
 // 初期プレイヤー名（人間プレイヤー用・最大6名分）
@@ -66,7 +67,8 @@ const CARD_DEFS = {
     passbonby:  { id: 'passbonby',  type: 'attack', name: 'なすりつけカード',       icon: '😈', dice: 0,  desc: `自分に憑いた${CHAR_NAMES.bonby}・${CHAR_NAMES.king}を指定プレイヤーへなすりつける！` },
     propsteal:  { id: 'propsteal',  type: 'attack', name: '物件強奪カード',         icon: '🏢', dice: 0,  desc: '指定プレイヤーの最も高額な物件を1件、無償で奪い取る！' },
     yk:         { id: 'yk',         type: 'attack', name: '倉田ゆーすけカード',               icon: '☄️', dice: 0,  desc: `自分以外の全員の所持金・カード・物件と${CHAR_NAMES.bonby}・${CHAR_NAMES.king}をすべて無に帰す！` },
-   noah:       { id: 'noah',       type: 'passive', name: 'ノアの箱船カード', icon: '⛵', dice: 0, passive: true, desc: `取得から1年間、あらゆる妨害を跳ね返す！（${CHAR_NAMES.noah}限定・自動発動）` }
+   noah:       { id: 'noah',       type: 'passive', name: 'ノアの箱船カード', icon: '⛵', dice: 0, passive: true, desc: `取得から1年間、あらゆる妨害を跳ね返す！（${CHAR_NAMES.noah}限定・自動発動）` },
+  ecshop:     { id: 'ecshop',     type: 'shop',    name: '物件ECサイトカード',     icon: '🛒', dice: 0,  ecShop: true,    desc: 'どこのマスにいても、すべての物件を所持金に応じて購入できる！' }
 };
 
 // 各種イベントのタイトル・説明文・吹き出し台詞
@@ -382,6 +384,19 @@ const DIALOGUES = {
         title:  `⛵ ${CARD_DEFS.noah.name} 発動!!`,
         desc:   `${CHAR_NAMES.noah}の聖なる結界が「{effect}」を完全に跳ね返した!!（{until}まで有効）`,
         speech: 'すべての攻撃を跳ね返す！'
+    },
+   // ===== フェレ（白マス 8%：物件ECサイトカード取得＆発動） =====
+    eventFereCardGet: {
+        badge:  'FERE DELIVERY ・ EC CARD',
+        title:  `🐾 ${CHAR_NAMES.fere} 登場!!`,
+        desc:   `${CHAR_NAMES.fere}が「${CARD_DEFS.ecshop.icon} ${CARD_DEFS.ecshop.name}」を {player} にプレゼントした!!`,
+        speech: '時代はネットショッピングだよ♠'
+    },
+    cardEcShop: {
+        badge:  'ONLINE PROPERTY EC',
+        title:  `${CARD_DEFS.ecshop.icon} ${CARD_DEFS.ecshop.name}発動!!`,
+        desc:   `${CHAR_NAMES.fere}が特設ECサイトを開いた！ {player} は全都市の物件を所持金に応じて購入できる!!`,
+        speech: '時代はネットショッピングだよ♠'
     }
 };
 
@@ -648,18 +663,19 @@ const KART_COLORS = [
     { id: 'orange',  name: 'ブレイズオレンジ', hex: '#ff7b00', int: 0xff7b00, light: '#ffbc7a' }
 ];
 
-// 白マス（カード取得）の排出ウェイト（計100：移動系48%、妨害・特殊52%／戦略・サクサク型）
+// 白マス（カード取得）の排出ウェイト（計100：移動系44%、ECサイト8%、妨害・特殊48%）
 const YELLOW_CARD_WEIGHTS = [
-    { id: 'express',    w: 12 },
-    { id: 'bullet',     w: 9  },
+    { id: 'express',    w: 10 },
+    { id: 'bullet',     w: 8  },
     { id: 'shinkansen', w: 7  },
     { id: 'linear',     w: 7  },
     { id: 'rocket',     w: 4  },
-    { id: 'fixeddice',  w: 9  },
-    { id: 'hiroshima',  w: 10 },
-    { id: 'steal',      w: 10 },
-    { id: 'cardsteal',  w: 10 },
-    { id: 'passbonby',  w: 10 },
+    { id: 'fixeddice',  w: 8  },
+    { id: 'ecshop',     w: 8  },
+    { id: 'hiroshima',  w: 9  },
+    { id: 'steal',      w: 9  },
+    { id: 'cardsteal',  w: 9  },
+    { id: 'passbonby',  w: 9  },
     { id: 'propsteal',  w: 10 },
     { id: 'yk',         w: 2  }
 ];
@@ -1188,6 +1204,58 @@ const LAYER_Y = {
  * ==========================================
  */
 function getCharacterSVG(type, suitColor = '#00f0ff') {
+if (type === 'fere') {
+        // フェレ：FERE.jpeg があれば優先表示、ない場合はフェレットのオリジナルSVGを表示
+        return `
+        <div class="w-full h-full flex items-end justify-center">
+            <img src="FERE.jpeg" alt="" class="w-full h-full max-w-[168px] max-h-[168px] object-cover object-top rounded-full border-4 border-emerald-300 bg-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.85)]" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='block';" />
+            <div style="display:none;" class="w-full h-full">
+                <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_18px_rgba(52,211,153,0.8)]">
+                    <defs>
+                        <radialGradient id="fereAura" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stop-color="#34d399" stop-opacity="0.45"/>
+                            <stop offset="65%" stop-color="#0ea5e9" stop-opacity="0.22"/>
+                            <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+                        </radialGradient>
+                        <linearGradient id="fereFur" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stop-color="#fffbeb"/>
+                            <stop offset="70%" stop-color="#fde68a"/>
+                            <stop offset="100%" stop-color="#d6bfa2"/>
+                        </linearGradient>
+                    </defs>
+                    <circle cx="90" cy="92" r="80" fill="url(#fereAura)"/>
+                    <path d="M126 154 Q166 140 162 96 Q158 76 144 86 Q138 112 122 134 Z" fill="#5c4033" stroke="#0f172a" stroke-width="4.5" stroke-linejoin="round"/>
+                    <path d="M46 174 C44 128 58 106 88 106 C118 106 132 128 134 174 Z" fill="url(#fereFur)" stroke="#0f172a" stroke-width="4.5"/>
+                    <ellipse cx="64" cy="144" rx="13" ry="18" fill="#5c4033" stroke="#0f172a" stroke-width="3.8" transform="rotate(-14 64 144)"/>
+                    <ellipse cx="114" cy="144" rx="13" ry="18" fill="#5c4033" stroke="#0f172a" stroke-width="3.8" transform="rotate(14 114 144)"/>
+                    <rect x="64" y="130" width="52" height="34" rx="7" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+                    <rect x="69" y="135" width="42" height="24" rx="3" fill="#0c4a6e"/>
+                    <text x="90" y="152" text-anchor="middle" fill="#fef08a" font-family="sans-serif" font-weight="900" font-size="14">🛒EC</text>
+                    <circle cx="52" cy="54" r="15" fill="#fffbeb" stroke="#0f172a" stroke-width="4.2"/>
+                    <circle cx="53" cy="55" r="8" fill="#fda4af"/>
+                    <circle cx="128" cy="54" r="15" fill="#fffbeb" stroke="#0f172a" stroke-width="4.2"/>
+                    <circle cx="127" cy="55" r="8" fill="#fda4af"/>
+                    <ellipse cx="90" cy="82" rx="46" ry="38" fill="#fffbeb" stroke="#0f172a" stroke-width="4.8"/>
+                    <path d="M48 76 C56 62 76 64 90 74 C104 64 124 62 132 76 C126 92 108 94 94 86 L90 82 L86 86 C72 94 54 92 48 76 Z" fill="#6b4423"/>
+                    <circle cx="70" cy="79" r="7.5" fill="#0f172a"/>
+                    <circle cx="67.5" cy="76.5" r="2.6" fill="#ffffff"/>
+                    <circle cx="110" cy="79" r="7.5" fill="#0f172a"/>
+                    <circle cx="107.5" cy="76.5" r="2.6" fill="#ffffff"/>
+                    <ellipse cx="56" cy="94" rx="7" ry="4" fill="#fda4af" opacity="0.7"/>
+                    <ellipse cx="124" cy="94" rx="7" ry="4" fill="#fda4af" opacity="0.7"/>
+                    <ellipse cx="90" cy="92" rx="6.5" ry="4.5" fill="#fb7185" stroke="#0f172a" stroke-width="2"/>
+                    <path d="M80 100 Q90 108 100 100" fill="none" stroke="#0f172a" stroke-width="3" stroke-linecap="round"/>
+                    <line x1="32" y1="88" x2="50" y2="91" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <line x1="30" y1="97" x2="50" y2="97" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <line x1="148" y1="88" x2="130" y2="91" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <line x1="150" y1="97" x2="130" y2="97" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <text x="148" y="42" text-anchor="middle" fill="#34d399" stroke="#0f172a" stroke-width="1.2" font-family="sans-serif" font-weight="900" font-size="26">♠</text>
+                    <text x="32" y="44" text-anchor="middle" fill="#fde047" stroke="#0f172a" stroke-width="1" font-family="sans-serif" font-weight="900" font-size="18">♠</text>
+                </svg>
+            </div>
+        </div>`;
+    }
+
 if (type === 'noah') {
         // NoaH：NoaH.jpg があれば優先表示、ない場合はラッパを吹く天使の美少女SVGを表示
         return `
