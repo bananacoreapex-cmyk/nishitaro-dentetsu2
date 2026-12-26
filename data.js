@@ -2,2505 +2,1874 @@
 
 /**
  * ==========================================
- * 1. スタート画面の設定状態＆ゲーム進行状態 (game.js)
+ * ★ 倉田さん編集エリア：キャラクター名・カード名＆台詞集 ★
  * ==========================================
+ * ※文字を囲む ' ' と行末の ,（カンマ）を消さないように編集してください。
+ * ※ CHAR_NAMES / CARD_DEFS を書き換えると、全ファイル・全テキストに一括反映されます。
+ * ※ {player} {target} {city} {money} {card} {prop} {char} などの印は自動で置き換わります。
  */
-const setupConfig = {
-    maxYears: 3,
-    playerCount: 3,
-    slots: Array.from({ length: 6 }, (_, i) => {
-        const isCpu = i > 0;
-        const cpuName = (typeof CPU_FIXED_NAMES !== 'undefined' && CPU_FIXED_NAMES[i])
-            ? CPU_FIXED_NAMES[i]
-            : DEFAULT_NAMES[i];
-        return {
-            name: isCpu ? cpuName : DEFAULT_NAMES[i],
-            humanName: DEFAULT_NAMES[i],
-            isCpu,
-            cpuLevel: i % 2 === 0 ? 'strong' : 'normal',
-            colorId: KART_COLORS[i].id
-        };
-    })
+
+// 整数グリッド1マスあたりのワールド間隔（通常マス直径1.24・都市マス1.86に対して枕木が映える等間隔）
+const GRID_UNIT = 3.0;
+// 互換用スケール定数（グリッド座標は GRID_UNIT で展開）
+const MAP_SCALE = 1.0;
+
+// 登場キャラクターの呼び名（ここを変えるだけで全ファイル・全テキストに一括反映）
+const CHAR_NAMES = {
+    bonby:      '西田',
+    king:       '西田ヤンソン',
+    matia:      'マティア',
+    homunculus: '倉田ゆーすけ',
+    kage1:      'いさむぜ',
+    kage2:      '中岡',
+    kage3:      '金子',
+    kage4:      'まいまい',
+    angel:      '留目さん',
+    gambleman:  '萱野',
+    jiji:       'ジジ',
+    noah:       'NoaH',
+    fere:       'フェレン'
 };
 
-let gameSessionId = 0;
-let pendingRouteResolver = null;
-let pendingCutinResolver = null;
-let pendingPropResolver = null;
-let pendingSettlementResolver = null;
-let pendingTargetResolver = null;
-let isPlayerInputReady = false;
-let activeFlightState = null;
+// 初期プレイヤー名（人間プレイヤー用・最大6名分）
+const DEFAULT_NAMES = [
+    `${CHAR_NAMES.bonby}社長`,
+    'レッド',
+    'ホワイト',
+    'ブラック',
+    'グリーン',
+    'オレンジ'
+];
 
-const gameState = {
-    running: false,
-    year: 1,
-    maxYears: 3,
-    month: 4,
-    turnIndex: 0,
-    goalCityId: 'sapporo',
-    goalDistMap: null,
-    bonbyOwnerIndex: -1,
-    bonbyMonths: 0,
-    bonbyIsKing: false,
-    players: [],
-    properties: {}
+// CPU固定名（最大6名分・変更不可）
+const CPU_FIXED_NAMES = [
+    '岸田ナガマサ',
+    '大崎フミノリ',
+    '奥野カズオ',
+    '宮原ソウタ',
+    '篠永トモノリ',
+    '門井タクヤ'
+];
+
+// 白マス等で入手できるカード定義（移動系7種＋妨害・特殊系6種＝全13種）
+// ※ name / icon を書き換えると全ファイル・全テキストに一括反映されます
+const CARD_DEFS = {
+    express:    { id: 'express',    type: 'move',   name: '急行カード',             icon: '🚄', dice: 2,  desc: 'サイコロを2つ振って進める！' },
+    bullet:     { id: 'bullet',     type: 'move',   name: '特急カード',             icon: '🚅', dice: 3,  desc: 'サイコロを3つ振って進める！' },
+    shinkansen: { id: 'shinkansen', type: 'move',   name: '新幹線カード',           icon: '⚡', dice: 4,  desc: 'サイコロを4つ振って進める！' },
+    linear:     { id: 'linear',     type: 'move',   name: 'リニアカード',           icon: '🧲', dice: 5,  desc: 'サイコロを5つ振って進める！' },
+    rocket:     { id: 'rocket',     type: 'move',   name: 'ロケットカード',         icon: '🚀', dice: 10, desc: 'サイコロを10個振って大移動！' },
+    fixeddice:  { id: 'fixeddice',  type: 'move',   name: 'サイコロの目指定カード', icon: '🎯', dice: 1,  fixedDice: true, desc: '1〜10の中から好きなサイコロの目を指定して進める！' },
+    goalwarp:   { id: 'goalwarp',   type: 'move',   name: '目的地到着カード',       icon: '👼', dice: 0,  goalWarp: true,  desc: `現在の目的地へ一気にワープして即ゴールする！（${CHAR_NAMES.angel}限定）` },
+    hiroshima:  { id: 'hiroshima',  type: 'attack', name: '広島異動カード',         icon: '🍁', dice: 0,  desc: '指定プレイヤーを広島へ強制的に移動させる！' },
+    steal:      { id: 'steal',      type: 'attack', name: '現金強奪カード',         icon: '💸', dice: 0,  desc: '指定プレイヤーの現金の25%を奪い取る！' },
+    cardsteal:  { id: 'cardsteal',  type: 'attack', name: 'カード強奪カード',       icon: '🃏', dice: 0,  desc: '他プレイヤーの所持カードから好きな1枚を奪い取る！' },
+    passbonby:  { id: 'passbonby',  type: 'attack', name: 'なすりつけカード',       icon: '😈', dice: 0,  desc: `自分に憑いた${CHAR_NAMES.bonby}・${CHAR_NAMES.king}を指定プレイヤーへなすりつける！` },
+    propsteal:  { id: 'propsteal',  type: 'attack', name: '物件強奪カード',         icon: '🏢', dice: 0,  desc: '指定プレイヤーの最も高額な物件を1件、無償で奪い取る！' },
+    yk:         { id: 'yk',         type: 'attack', name: '倉田ゆーすけカード',               icon: '☄️', dice: 0,  desc: `自分以外の全員の所持金・カード・物件と${CHAR_NAMES.bonby}・${CHAR_NAMES.king}をすべて無に帰す！` },
+   noah:       { id: 'noah',       type: 'passive', name: 'ノアの箱船カード', icon: '⛵', dice: 0, passive: true, desc: `取得から1年間、あらゆる妨害を跳ね返す！（${CHAR_NAMES.noah}限定・自動発動）` },
+  ecshop:     { id: 'ecshop',     type: 'shop',    name: '物件ECサイトカード',     icon: '🛒', dice: 0,  ecShop: true,    desc: 'どこのマスにいても、すべての物件を所持金に応じて購入できる！' }
 };
 
-// オンライン同期用ユーティリティ（online.js 未読み込み時にも安全動作）
-function _rand() {
-    return typeof gameRandom === 'function' ? gameRandom() : Math.random();
-}
-
-function _isOnline() {
-    return typeof isOnlineMode === 'function' && isOnlineMode();
-}
-
-function _canControl() {
-    return typeof canControlCurrentTurn === 'function' ? canControlCurrentTurn() : true;
-}
-
-function _isOnlineBackground() {
-    return _isOnline() && typeof document !== 'undefined' && !!document.hidden;
-}
-
-function _animSleep(ms) {
-    if (_isOnlineBackground()) return sleep(Math.min(ms, 80));
-    return sleep(ms);
-}
-
-function getCutinAutoCloseMs(player, cpuMs = 1700) {
-    if (_isOnline()) {
-        if (_isOnlineBackground()) return 200;
-        return _canControl() ? Math.max(cpuMs, 2600) : Math.max(cpuMs, 2200);
-    }
-    return (player && player.isCpu) ? cpuMs : 0;
-}
-
-// 目的地に最も近いルートを返す（進行方向考慮の残りマス数でUIの先頭候補・オンライン自動確定と一致させる）
-function getBestFallbackRoute(reachable) {
-    let bestPath = null;
-    let bestDist = Infinity;
-    const curPlayer = gameState.players[gameState.turnIndex];
-
-    for (const [nodeIdx, path] of reachable.entries()) {
-        const endPrevIdx = (path && path.length >= 2)
-            ? path[path.length - 2]
-            : (curPlayer ? curPlayer.prevPos : -1);
-        const rawDist = (typeof getDirectionalGoalDistance === 'function')
-            ? getDirectionalGoalDistance(nodeIdx, endPrevIdx)
-            : (gameState.goalDistMap ? gameState.goalDistMap[nodeIdx] : 999);
-        const dist = rawDist >= 0 ? rawDist : 999;
-
-        if (dist < bestDist) {
-            bestDist = dist;
-            bestPath = path;
-        }
-    }
-    return bestPath || reachable.values().next().value;
-}
-
-// 未所有の物件が全都市を通して1件でも残っているか
-function hasAnyAvailableProperty() {
-    return Object.values(gameState.properties).some(list =>
-        Array.isArray(list) && list.some(item => item.ownerIndex === null || item.ownerIndex === undefined)
-    );
-}
-
-/**
- * ==========================================
- * 1.5 ノアの箱船カード（有効期限・防御・奪取引き継ぎ管理）
- * ==========================================
- */
-// 4月始まり（4月=0〜翌3月=11）の通算月番号を返す
-function getGameMonthSerial(year = gameState.year, month = gameState.month) {
-    const offset = (month >= 4) ? (month - 4) : (month + 8);
-    return (year - 1) * 12 + offset;
-}
-
-function formatGameMonthSerial(serial) {
-    const safe = Math.max(0, Number(serial) || 0);
-    const year = Math.floor(safe / 12) + 1;
-    const offset = safe % 12;
-    const month = (offset < 9) ? (offset + 4) : (offset - 8);
-    return `${year}年目${month}月`;
-}
-
-function hasActiveNoah(player) {
-    if (!player || !Array.isArray(player.cards) || !player.cards.includes('noah')) return false;
-    const curSerial = getGameMonthSerial();
-    const expiries = Array.isArray(player.noahExpiries) ? player.noahExpiries : [];
-    if (expiries.length === 0) return true;
-    return expiries.some(exp => exp > curSerial);
-}
-
-function getNoahUntilLabel(player) {
-    const curSerial = getGameMonthSerial();
-    const expiries = (player && Array.isArray(player.noahExpiries)) ? player.noahExpiries : [];
-    const valid = expiries.filter(exp => exp > curSerial);
-    const maxExp = valid.length > 0 ? Math.max(...valid) : (curSerial + 12);
-    return formatGameMonthSerial(maxExp - 1);
-}
-
-function grantNoahCard(player, expireSerial = getGameMonthSerial() + 12) {
-    if (!player) return expireSerial;
-    if (!Array.isArray(player.cards)) player.cards = [];
-    if (!Array.isArray(player.noahExpiries)) player.noahExpiries = [];
-    player.cards.push('noah');
-    player.noahExpiries.push(expireSerial);
-    return expireSerial;
-}
-
-// カード移動（ノアの箱船カードが奪われた場合、最初に拾った月から1年間の有効期限をそのまま引き継ぐ）
-function transferCardWithMeta(fromPlayer, cardIdx, toPlayer) {
-    const cid = fromPlayer.cards[cardIdx];
-    let noahPos = -1;
-    if (cid === 'noah') {
-        noahPos = 0;
-        for (let i = 0; i < cardIdx; i++) {
-            if (fromPlayer.cards[i] === 'noah') noahPos++;
-        }
-    }
-    fromPlayer.cards.splice(cardIdx, 1);
-
-    if (cid === 'noah') {
-        if (!Array.isArray(fromPlayer.noahExpiries)) fromPlayer.noahExpiries = [];
-        const carriedExpiry = (noahPos >= 0 && noahPos < fromPlayer.noahExpiries.length)
-            ? fromPlayer.noahExpiries.splice(noahPos, 1)[0]
-            : (getGameMonthSerial() + 12);
-        if (toPlayer) {
-            grantNoahCard(toPlayer, carriedExpiry);
-        }
-    } else if (toPlayer) {
-        toPlayer.cards.push(cid);
-    }
-    return cid;
-}
-
-// 有効期限（最初の取得月から1年間）を過ぎたノアの箱船カードを自動消去
-function cleanupExpiredNoahCards() {
-    if (!gameState.running) return;
-    const curSerial = getGameMonthSerial();
-    const expiredPlayers = [];
-
-    gameState.players.forEach(p => {
-        if (!Array.isArray(p.cards) || !p.cards.includes('noah')) return;
-        if (!Array.isArray(p.noahExpiries)) p.noahExpiries = [];
-
-        const newCards = [];
-        const newExpiries = [];
-        let noahIdx = 0;
-        let removed = false;
-
-        for (let i = 0; i < p.cards.length; i++) {
-            const cid = p.cards[i];
-            if (cid === 'noah') {
-                const exp = (noahIdx < p.noahExpiries.length)
-                    ? p.noahExpiries[noahIdx]
-                    : (curSerial + 1);
-                noahIdx++;
-                if (exp > curSerial) {
-                    newCards.push('noah');
-                    newExpiries.push(exp);
-                } else {
-                    removed = true;
-                }
-            } else {
-                newCards.push(cid);
-            }
-        }
-
-        p.cards = newCards;
-        p.noahExpiries = newExpiries;
-        if (removed) expiredPlayers.push(p.name);
-    });
-
-    if (expiredPlayers.length > 0) {
-        updateHUD();
-        showToast(`⛵ ${expiredPlayers.join('・')} のノアの箱船カードは1年の有効期限が切れ、天へ還りました`, 5500);
-    }
-}
-
-async function showNoahBlockCutin(defender, effectName, actorPlayer = null) {
-    sfx.fanfare();
-    triggerFlash();
-    triggerSpeedLines(false, 1500);
-    spawnConfettiBurst(defender.pos, 75);
-    const cutinPlayer = (actorPlayer && actorPlayer.isCpu) ? actorPlayer : defender;
-    await showDialogueCutin('noahBlock', {
-        player: defender.name,
-        effect: effectName,
-        until: getNoahUntilLabel(defender)
-    }, {
-        theme: 'speed',
-        charType: 'noah',
-        autoCloseMs: getCutinAutoCloseMs(cutinPlayer, 1800)
-    });
-}
-
-/**
- * ==========================================
- * 2. 3D西太郎/ヤンソン外観・盤面ユーティリティ・セーブ/ロード
- * ==========================================
- */
-function updateBonby3DAppearance(isKing) {
-    if (typeof bonby3D === 'undefined' || !bonby3D || typeof THREE === 'undefined') return;
-
-    if (!bonby3D.isGroup && bonby3D.material) {
-        bonby3D.material.color.setHex(isKing ? 0x7e22ce : 0xfacc15);
-        return;
-    }
-
-    while (bonby3D.children.length > 0) {
-        const child = bonby3D.children[0];
-        bonby3D.remove(child);
-        if (child.geometry) child.geometry.dispose();
-        if (child.material) {
-            if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
-            else child.material.dispose();
-        }
-    }
-
-    const bodyColor = isKing ? 0x7e22ce : 0xfacc15;
-    const emissiveColor = isKing ? 0x3b0764 : 0x713f12;
-
-    const bodyMat = new THREE.MeshStandardMaterial({
-        color: bodyColor,
-        emissive: emissiveColor,
-        emissiveIntensity: 0.35,
-        roughness: 0.35,
-        metalness: 0.1
-    });
-    const bodyMesh = new THREE.Mesh(new THREE.SphereGeometry(0.62, 24, 20), bodyMat);
-    bodyMesh.position.y = 0.85;
-    bonby3D.add(bodyMesh);
-
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3 });
-    const lensGeo = new THREE.TorusGeometry(0.21, 0.055, 10, 20);
-    const leftFrame = new THREE.Mesh(lensGeo, frameMat);
-    leftFrame.position.set(-0.22, 0.90, 0.56);
-    const rightFrame = new THREE.Mesh(lensGeo, frameMat);
-    rightFrame.position.set(0.22, 0.90, 0.56);
-    bonby3D.add(leftFrame, rightFrame);
-
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06, 0.06), frameMat);
-    bridge.position.set(0, 0.91, 0.57);
-    bonby3D.add(bridge);
-
-    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-    const eyeScaleY = isKing ? 0.52 : 0.95;
-
-    [-0.22, 0.22].forEach(ex => {
-        const eye = new THREE.Mesh(new THREE.CircleGeometry(0.16, 16), whiteMat);
-        eye.scale.set(1, eyeScaleY, 1);
-        eye.position.set(ex, isKing ? 0.87 : 0.90, 0.585);
-        bonby3D.add(eye);
-
-        const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.065, 12), pupilMat);
-        pupil.position.set(ex, isKing ? 0.86 : 0.90, 0.595);
-        bonby3D.add(pupil);
-
-        if (isKing) {
-            const lid = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.03), frameMat);
-            lid.position.set(ex, 0.93, 0.60);
-            bonby3D.add(lid);
-        }
-    });
-
-    const armGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.45, 10);
-    const handGeo = new THREE.SphereGeometry(0.13, 12, 10);
-
-    const leftArm = new THREE.Mesh(armGeo, bodyMat);
-    const rightArm = new THREE.Mesh(armGeo, bodyMat);
-    const leftHand = new THREE.Mesh(handGeo, bodyMat);
-    const rightHand = new THREE.Mesh(handGeo, bodyMat);
-
-    if (isKing) {
-        leftArm.position.set(-0.72, 0.66, 0);
-        leftArm.rotation.z = -0.22;
-        leftHand.position.set(-0.78, 0.42, 0);
-
-        rightArm.position.set(0.72, 0.66, 0);
-        rightArm.rotation.z = 0.22;
-        rightHand.position.set(0.78, 0.42, 0);
-    } else {
-        leftArm.position.set(-0.76, 0.96, 0.08);
-        leftArm.rotation.z = 0.75;
-        leftHand.position.set(-0.92, 1.15, 0.12);
-
-        rightArm.position.set(0.76, 0.80, 0.05);
-        rightArm.rotation.z = -0.6;
-        rightHand.position.set(0.88, 0.62, 0.08);
-    }
-    bonby3D.add(leftArm, rightArm, leftHand, rightHand);
-}
-
-function createInitialProperties() {
-    const props = {};
-    CITIES.forEach((c, cIdx) => {
-        const base = (c.airport || c.id === 'tokyo' || c.id === 'osaka' || c.id === 'seoul' || c.id === 'delhi') ? 3000 : 1200;
-        props[c.id] = c.props.map((pName, pIdx) => ({
-            name: pName,
-            price: base * (pIdx + 1) + ((cIdx % 4) * 400),
-            rate: 0.15 + pIdx * 0.05,
-            ownerIndex: null
-        }));
-    });
-    return props;
-}
-
-function clearAllKarts() {
-    gameState.players.forEach(p => {
-        if (p.kartObj && p.kartObj.group) scene.remove(p.kartObj.group);
-    });
-}
-
-function updateKartPositionsOnSameTile() {
-    const buckets = new Map();
-    gameState.players.forEach((p, idx) => {
-        if (!buckets.has(p.pos)) buckets.set(p.pos, []);
-        buckets.get(p.pos).push(idx);
-    });
-
-    buckets.forEach((indices, nodeIdx) => {
-        const n = nodes[nodeIdx];
-        if (!n) return;
-        indices.forEach((pIdx, k) => {
-            const p = gameState.players[pIdx];
-            if (!p.kartObj) return;
-            let ox = 0, oz = 0;
-            if (indices.length > 1) {
-                const ang = (k / indices.length) * Math.PI * 2;
-                ox = Math.cos(ang) * 0.65;
-                oz = Math.sin(ang) * 0.65;
-            }
-            p.kartObj.group.position.set(n.x + ox, LAYER_Y.KART, n.z + oz);
-        });
-    });
-}
-
-function pickNextGoalCity(excludeId) {
-    const candidates = CITIES.filter(c => c.id !== excludeId);
-    const chosen = candidates[Math.floor(_rand() * candidates.length)];
-    gameState.goalCityId = chosen.id;
-    const gNode = nodes[cityMap[chosen.id].nodeIndex];
-    gameState.goalDistMap = computeDistanceMap(gNode.index);
-    if (goalBeaconGroup) {
-        goalBeaconGroup.position.set(gNode.x, LAYER_Y.TILE_TOP, gNode.z);
-    }
-    return chosen;
-}
-
-function saveGame() {
-    if (!gameState.running || _isOnline()) return;
-    try {
-        const now = new Date();
-        const savedAt = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-        const payload = {
-            mapFormat: 'grid_v2',
-            year: gameState.year,
-            maxYears: gameState.maxYears,
-            month: gameState.month,
-            turnIndex: gameState.turnIndex,
-            goalCityId: gameState.goalCityId,
-            bonbyOwnerIndex: gameState.bonbyOwnerIndex,
-            bonbyMonths: gameState.bonbyMonths,
-            bonbyIsKing: gameState.bonbyIsKing,
-            savedAt,
-            players: gameState.players.map(p => ({
-                name: p.name,
-                isCpu: p.isCpu,
-                cpuLevel: p.cpuLevel,
-                colorId: p.colorId,
-                pos: p.pos,
-                prevPos: p.prevPos,
-                money: p.money,
-                cards: [...p.cards],
-                noahExpiries: Array.isArray(p.noahExpiries) ? [...p.noahExpiries] : [],
-                skipTurns: p.skipTurns || 0
-            })),
-            properties: gameState.properties
-        };
-        localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
-    } catch (e) {
-        // ストレージ容量制限時は無視
-    }
-}
-
-function startNewGame() {
-    if (typeof detachFromRoom === 'function' && typeof onlineState !== 'undefined' && (onlineState.active || onlineState.inLobby)) {
-        detachFromRoom(true);
-    }
-
-    ensureAudio();
-    startBGM();
-    sfx.fanfare();
-
-    gameSessionId++;
-    clearAllKarts();
-    clearChoiceRings();
-    hideAllModals();
-
-    const tokyoIdx = cityMap['tokyo'].nodeIndex;
-    gameState.running = true;
-    gameState.year = 1;
-    gameState.maxYears = setupConfig.maxYears;
-    gameState.month = 4;
-    gameState.turnIndex = 0;
-    gameState.bonbyOwnerIndex = -1;
-    gameState.bonbyMonths = 0;
-    gameState.bonbyIsKing = false;
-    gameState.properties = createInitialProperties();
-
-    gameState.players = [];
-    for (let i = 0; i < setupConfig.playerCount; i++) {
-        const s = setupConfig.slots[i];
-        const p = {
-            index: i,
-            name: s.isCpu ? getCpuFixedName(i) : ((s.name || '').trim() || DEFAULT_NAMES[i]),
-            isCpu: s.isCpu,
-            cpuLevel: s.cpuLevel,
-            colorId: s.colorId,
-            pos: tokyoIdx,
-            prevPos: -1,
-            money: 10000,
-            cards: ['express'],
-            noahExpiries: [],
-            skipTurns: 0,
-            kartObj: null
-        };
-        p.kartObj = createKart3D(p);
-        gameState.players.push(p);
-    }
-
-    pickNextGoalCity('tokyo');
-    updateKartPositionsOnSameTile();
-    rebuildPropertyFlags();
-    updateBonby3DAppearance(false);
-    if (bonby3D) bonby3D.visible = false;
-
-    document.getElementById('start-screen').classList.add('hidden');
-    document.getElementById('game-hud').classList.remove('hidden');
-
-    saveGame();
-    updateHUD();
-    beginTurn(gameSessionId);
-}
-
-function continueSavedGame() {
-    try {
-        const raw = localStorage.getItem(SAVE_KEY);
-        if (!raw) return;
-        const data = JSON.parse(raw);
-
-        if (typeof detachFromRoom === 'function' && typeof onlineState !== 'undefined' && (onlineState.active || onlineState.inLobby)) {
-            detachFromRoom(true);
-        }
-
-        ensureAudio();
-        startBGM();
-        sfx.fanfare();
-
-        gameSessionId++;
-        clearAllKarts();
-        clearChoiceRings();
-        hideAllModals();
-
-        gameState.running = true;
-        gameState.year = data.year || 1;
-        gameState.maxYears = data.maxYears || 3;
-        gameState.month = data.month || 4;
-        gameState.turnIndex = data.turnIndex || 0;
-        gameState.bonbyOwnerIndex = (data.bonbyOwnerIndex !== undefined) ? data.bonbyOwnerIndex : -1;
-        gameState.bonbyMonths = data.bonbyMonths || 0;
-        gameState.bonbyIsKing = !!data.bonbyIsKing;
-
-        const defaultProps = createInitialProperties();
-        gameState.properties = Object.assign(defaultProps, data.properties || {});
-
-        const isGridV2 = (data.mapFormat === 'grid_v2');
-        const tokyoIdx = cityMap['tokyo'].nodeIndex;
-        const maxNodeIdx = Math.max(0, nodes.length - 1);
-
-        gameState.players = data.players.map((p, idx) => {
-            const validIdx = isGridV2 && (p.pos >= 0 && p.pos <= maxNodeIdx);
-            const safePos = validIdx ? p.pos : tokyoIdx;
-            const safePrev = (validIdx && p.prevPos >= 0 && p.prevPos <= maxNodeIdx) ? p.prevPos : -1;
-            const fixedName = p.isCpu ? getCpuFixedName(idx) : ((p.name || '').trim() || DEFAULT_NAMES[idx]);
-            const obj = {
-                ...p,
-                name: fixedName,
-                pos: safePos,
-                prevPos: safePrev,
-                cards: Array.isArray(p.cards) ? [...p.cards] : [],
-                noahExpiries: Array.isArray(p.noahExpiries) ? [...p.noahExpiries] : [],
-                skipTurns: p.skipTurns || 0,
-                index: idx,
-                kartObj: null
-            };
-            obj.kartObj = createKart3D(obj);
-            return obj;
-        });
-
-        if (!isGridV2) {
-            showToast('マップ刷新のため、全社長を東京駅から再開しました！', 6000);
-        }
-
-        const goalId = cityMap[data.goalCityId] ? data.goalCityId : 'sapporo';
-        gameState.goalCityId = goalId;
-        const gNode = nodes[cityMap[goalId].nodeIndex];
-        gameState.goalDistMap = computeDistanceMap(gNode.index);
-        if (goalBeaconGroup) goalBeaconGroup.position.set(gNode.x, LAYER_Y.TILE_TOP, gNode.z);
-
-        updateKartPositionsOnSameTile();
-        rebuildPropertyFlags();
-        updateBonby3DAppearance(gameState.bonbyIsKing);
-        if (bonby3D) bonby3D.visible = (gameState.bonbyOwnerIndex >= 0);
-
-        document.getElementById('start-screen').classList.add('hidden');
-        document.getElementById('game-hud').classList.remove('hidden');
-
-        cleanupExpiredNoahCards();
-        updateHUD();
-        beginTurn(gameSessionId);
-    } catch (e) {
-        showToast('セーブデータの読み込みに失敗しました', 6000);
-    }
-}
-
-function returnToTitle() {
-    sfx.click();
-    if (_isOnline()) {
-        if (typeof detachFromRoom === 'function') detachFromRoom(true);
-    } else {
-        saveGame();
-    }
-    gameSessionId++;
-    gameState.running = false;
-    isPlayerInputReady = false;
-    pendingRouteResolver = null;
-    pendingCutinResolver = null;
-    pendingPropResolver = null;
-    pendingSettlementResolver = null;
-    pendingTargetResolver = null;
-    clearChoiceRings();
-    hideAllModals();
-    stopBGM();
-
-    document.getElementById('game-hud').classList.add('hidden');
-    document.getElementById('start-screen').classList.remove('hidden');
-    refreshSaveInfoUI();
-}
-
-/**
- * ==========================================
- * 3. ターン進行・サイコロ・移動・すれ違いなすりつけ・イベント
- * ==========================================
- */
-async function beginTurn(sessionId) {
-    if (sessionId !== gameSessionId || !gameState.running) return;
-    cleanupExpiredNoahCards();
-    const player = gameState.players[gameState.turnIndex];
-    if (!player) return;
-    isPlayerInputReady = false;
-    clearChoiceRings();
-    updateHUD();
-
-    // 休みターン判定（行動は自動スキップ、ただし西太郎・ヤンソンのイベントは発動）
-    if ((player.skipTurns || 0) > 0) {
-        player.skipTurns--;
-        sfx.bad();
-        updateHUD();
-        const remainMsg = player.skipTurns > 0
-            ? `（残りあと ${player.skipTurns} 回休み）`
-            : '（次のターンから復帰！）';
-        showToast(`💤 ${player.name} は休み中！${remainMsg}`, 5500);
-        await _animSleep(1600);
-        if (sessionId !== gameSessionId) return;
-
-        if (gameState.bonbyOwnerIndex === player.index) {
-            await triggerBonbyMischief(player, sessionId);
-            if (sessionId !== gameSessionId) return;
-        }
-
-        await endTurn(sessionId);
-        return;
-    }
-
-    showToast(`${player.name} のターン！（${gameState.year}年目 ${gameState.month}月）`, 5500);
-    await _animSleep(500);
-    if (sessionId !== gameSessionId) return;
-
-    if (_isOnline()) {
-        if (player.isCpu) {
-            if (_canControl()) {
-                await runCpuTurn(player, sessionId);
-            } else {
-                showToast(`🤖 ${player.name} の行動を待っています...`, 5000);
-            }
-        } else if (_canControl()) {
-            isPlayerInputReady = true;
-            updateHUD();
-        } else {
-            showToast(`⏳ ${player.name} の操作を待っています...`, 5000);
-        }
-        return;
-    }
-
-    if (player.isCpu) {
-        await runCpuTurn(player, sessionId);
-    } else {
-        isPlayerInputReady = true;
-        updateHUD();
-    }
-}
-
-async function rollDiceAndMove(diceCount = 1, sessionId = gameSessionId, fixedValue = null, fromOnline = false) {
-    if (sessionId !== gameSessionId) return;
-    if (_isOnline() && !fromOnline) {
-        isPlayerInputReady = false;
-        updateHUD();
-        await pushOnlineAction('ROLL_DICE', { diceCount, fixedValue });
-        return;
-    }
-
-    const player = gameState.players[gameState.turnIndex];
-    isPlayerInputReady = false;
-    updateHUD();
-
-    const overlay = document.getElementById('dice-overlay');
-    const valEl = document.getElementById('dice-value');
-    const subEl = document.getElementById('dice-sub-label');
-    const detEl = document.getElementById('dice-detail');
-    const isFixed = (fixedValue !== null && fixedValue >= 1 && fixedValue <= 10);
-    const skipAnim = _isOnlineBackground();
-
-    subEl.textContent = isFixed
-        ? 'FIXED DICE (指定出目)'
-        : (diceCount > 1 ? `MULTI DICE ×${diceCount} (各1〜10)` : 'DICE ROLL (1〜10)');
-    if (!skipAnim) overlay.classList.remove('hidden');
-
-    const rolls = [];
-    if (isFixed) {
-        rolls.push(fixedValue);
-    } else {
-        for (let d = 0; d < diceCount; d++) {
-            rolls.push(1 + Math.floor(_rand() * 10));
-        }
-    }
-    const totalSteps = rolls.reduce((a, b) => a + b, 0);
-
-    const renderDiceSVGs = (vals, isRolling) => {
-        const count = vals.length;
-        const size = count === 1 ? 116 : (count <= 3 ? 84 : (count <= 5 ? 68 : 54));
-        const wrapCls = count > 5
-            ? 'grid grid-cols-5 gap-1.5 sm:gap-2 justify-items-center items-center py-2'
-            : 'flex flex-wrap items-center justify-center gap-2 sm:gap-3 py-2';
-        const itemsHtml = vals.map((v, idx) => {
-            const tilt = isRolling ? Math.round((Math.random() - 0.5) * 32) : 0;
-            const bounceY = isRolling ? -Math.round(Math.random() * 14) : 0;
-            return getDiceSVG(v, {
-                size,
-                rolling: isRolling,
-                tilt,
-                bounceY,
-                uid: `${idx}_${isRolling ? 'r' : 'f'}`
-            });
-        }).join('');
-        valEl.innerHTML = `<div class="${wrapCls}">${itemsHtml}</div>`;
-    };
-
-    if (!isFixed && !skipAnim) {
-        for (let i = 0; i < 11; i++) {
-            if (sessionId !== gameSessionId) return;
-            sfx.dice();
-            const fakeRolls = Array.from({ length: diceCount }, () => 1 + Math.floor(Math.random() * 10));
-            renderDiceSVGs(fakeRolls, true);
-            detEl.textContent = '回転中...';
-            await sleep(60);
-        }
-        if (sessionId !== gameSessionId) return;
-    }
-
-    if (!skipAnim) {
-        sfx.coin();
-        renderDiceSVGs(rolls, false);
-        detEl.textContent = isFixed
-            ? `🎯 指定出目 ${totalSteps} マス進める！`
-            : (diceCount > 1
-                ? `[${rolls.join(' + ')}] ＝ 合計 ${totalSteps}マス！`
-                : `${totalSteps} マス進める！`);
-        await _animSleep(750);
-    }
-    overlay.classList.add('hidden');
-    if (sessionId !== gameSessionId) return;
-
-    const reachable = findReachablePaths(player.pos, totalSteps, player.prevPos);
-    if (reachable.size === 0) {
-        await endTurn(sessionId);
-        return;
-    }
-
-    let chosenPath = null;
-    const goalNodeIdx = cityMap[gameState.goalCityId].nodeIndex;
-    const fallbackPath = getBestFallbackRoute(reachable);
-
-    if (reachable.size === 1) {
-        chosenPath = reachable.values().next().value;
-    } else if (player.isCpu) {
-        if (!_isOnline() || _canControl()) {
-            chosenPath = chooseCpuRoute(player, reachable, goalNodeIdx);
-            if (_isOnline() && chosenPath) {
-                pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
-            }
-        } else {
-            chosenPath = await waitForOnlineRouteChoice(player.name, fallbackPath);
-        }
-    } else {
-        if (!_isOnline() || _canControl()) {
-            showChoiceRings(reachable);
-            chosenPath = await waitForHumanRouteChoice(reachable, totalSteps);
-            clearChoiceRings();
-            if (_isOnline() && chosenPath && sessionId === gameSessionId) {
-                pushOnlineAction('CHOOSE_ROUTE', { path: chosenPath });
-            }
-        } else {
-            chosenPath = await waitForOnlineRouteChoice(player.name, fallbackPath);
-        }
-    }
-
-    if (sessionId !== gameSessionId || !chosenPath) return;
-
-    await movePlayerAlongPath(player, chosenPath, sessionId);
-    if (sessionId !== gameSessionId) return;
-
-    await resolveArrival(player, sessionId, true);
-}
-
-// 移動中のすれ違い（通過・同マス停止）で憑依キャラをなすりつけ・もらい受け判定
-async function checkBonbyCrossing(player, nodeIdx, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    if (gameState.bonbyOwnerIndex < 0 || gameState.players.length < 2) return;
-
-    const othersHere = gameState.players.filter(p => p.index !== player.index && p.pos === nodeIdx);
-    if (othersHere.length === 0) return;
-
-    const isKing = gameState.bonbyIsKing;
-    const charName = isKing ? CHAR_NAMES.king : CHAR_NAMES.bonby;
-    const charType = isKing ? 'king' : 'bonby';
-    const theme = isKing ? 'purple' : 'danger';
-
-    // ケース1：自分が憑依中 → すれ違った相手（複数なら総資産が最も高い相手）へなすりつけ
-    if (gameState.bonbyOwnerIndex === player.index) {
-        const target = [...othersHere].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
-        if (hasActiveNoah(target)) {
-            await showNoahBlockCutin(target, `${charName}のすれ違いなすりつけ`, player);
-            return;
-        }
-        gameState.bonbyOwnerIndex = target.index;
-        if (bonby3D) bonby3D.visible = true;
-        updateHUD();
-
-        sfx.danger();
-        triggerFlash();
-        triggerSpeedLines(true, 1500);
-        cameraShake = 0.65;
-
-        await showDialogueCutin('bonbyCrossPass', {
-            player: player.name,
-            target: target.name,
-            char: charName
-        }, {
-            theme,
-            charType,
-            autoCloseMs: getCutinAutoCloseMs(player, 1600)
-        });
-        return;
-    }
-
-    // ケース2：自分は非憑依だが、憑依中の相手とすれ違った → 自分がもらい受け
-    const bonbyOwner = othersHere.find(p => p.index === gameState.bonbyOwnerIndex);
-    if (bonbyOwner) {
-        if (hasActiveNoah(player)) {
-            await showNoahBlockCutin(player, `${charName}のすれ違い憑依`, player);
-            return;
-        }
-        gameState.bonbyOwnerIndex = player.index;
-        if (bonby3D) bonby3D.visible = true;
-        updateHUD();
-
-        sfx.danger();
-        triggerFlash();
-        triggerSpeedLines(true, 1600);
-        cameraShake = 0.75;
-
-        await showDialogueCutin('bonbyCrossReceive', {
-            player: player.name,
-            from: bonbyOwner.name,
-            char: charName
-        }, {
-            theme,
-            charType,
-            autoCloseMs: getCutinAutoCloseMs(player, 1600)
-        });
-    }
-}
-
-async function movePlayerAlongPath(player, path, sessionId) {
-    const steps = path.length - 1;
-    const stepDur = steps >= 25 ? 45 : (steps >= 12 ? 75 : 135);
-
-    for (let i = 1; i < path.length; i++) {
-        if (sessionId !== gameSessionId) return;
-        const fromIdx = path[i - 1];
-        const toIdx = path[i];
-        const fromNode = nodes[fromIdx];
-        const toNode = nodes[toIdx];
-        const dx = toNode.x - fromNode.x;
-        const dz = toNode.z - fromNode.z;
-
-        if (player.kartObj && (Math.abs(dx) > 0.001 || Math.abs(dz) > 0.001)) {
-            player.kartObj.group.rotation.y = Math.atan2(dx, dz);
-        }
-
-        // 別タブで裏に回っている間はフレーム補間を省略して遅れを防ぐ（盤面計算は1マスずつ同一実行）
-        if (!_isOnlineBackground()) {
-            const startTime = performance.now();
-            while (true) {
-                if (sessionId !== gameSessionId) return;
-                const t = Math.min(1, (performance.now() - startTime) / stepDur);
-                if (player.kartObj) {
-                    player.kartObj.group.position.set(
-                        fromNode.x + dx * t,
-                        LAYER_Y.KART + Math.sin(t * Math.PI) * 0.36,
-                        fromNode.z + dz * t
-                    );
-                }
-                if (t >= 1 || _isOnlineBackground()) break;
-                await new Promise(r => {
-                    let done = false;
-                    const finish = () => { if (!done) { done = true; r(); } };
-                    requestAnimationFrame(finish);
-                    setTimeout(finish, 40);
-                });
-            }
-        } else if (player.kartObj) {
-            player.kartObj.group.position.set(toNode.x, LAYER_Y.KART, toNode.z);
-        }
-
-        player.prevPos = fromIdx;
-        player.pos = toIdx;
-        checkBorderCrossing(player, fromIdx, toIdx);
-        if (!_isOnlineBackground() && i % (steps > 20 ? 3 : 1) === 0) sfx.step();
-
-        // 1マス進むごとにすれ違いなすりつけ判定（出発マス path[0] は対象外）
-        await checkBonbyCrossing(player, toIdx, sessionId);
-        if (sessionId !== gameSessionId) return;
-    }
-    updateKartPositionsOnSameTile();
-    updateHUD();
-}
-
-async function triggerOrangeEvent(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-
-    // 1/60の確率で NoaH 降臨：ノアの箱船カードを取得（最初に拾った月から1年間有効）
-    if (_rand() < (1 / 60)) {
-        const expireSerial = grantNoahCard(player, getGameMonthSerial() + 12);
-        updateHUD();
-        sfx.fanfare();
-        triggerFlash();
-        triggerSpeedLines(false, 1700);
-        spawnConfettiBurst(player.pos, 100);
-        await showDialogueCutin('eventNoahGet', {
-            player: player.name,
-            until: formatGameMonthSerial(expireSerial - 1)
-        }, {
-            theme: 'speed',
-            charType: 'noah',
-            autoCloseMs: getCutinAutoCloseMs(player, 1900)
-        });
-        return;
-    }
-
-    const pick = Math.floor(_rand() * 5);
-
-    if (pick === 0) {
-        sfx.click();
-        await showDialogueCutin('eventMatiaSeason', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1400) });
-    } else if (pick === 1) {
-        sfx.click();
-        await showDialogueCutin('eventMatiaProverb', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1400) });
-    } else if (pick === 2) {
-        sfx.step();
-        await showDialogueCutin('eventMatiaMeow', { player: player.name }, { theme: 'speed', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1400) });
-    } else if (pick === 3) {
-        if (hasActiveNoah(player)) {
-            await showNoahBlockCutin(player, `${CHAR_NAMES.matia}の追徴課税`, player);
-            return;
-        }
-        const tax = player.money > 0 ? Math.floor(player.money * 0.25) : 0;
-        if (tax > 0) {
-            player.money -= tax;
-            sfx.danger(); triggerSpeedLines(true, 1300); cameraShake = 0.55;
-            showFloatingMoney(-tax); updateHUD();
-            await showDialogueCutin('eventMatiaTax', { player: player.name, money: formatMoney(tax) }, { theme: 'danger', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1700) });
-        } else {
-            sfx.bad();
-            await showDialogueCutin('eventMatiaTaxZero', { player: player.name }, { theme: 'danger', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1500) });
-        }
-    } else {
-        const allowance = 5000;
-        player.money += allowance;
-        sfx.fanfare(); triggerFlash(); spawnConfettiBurst(player.pos, 75);
-        showFloatingMoney(allowance); updateHUD();
-        await showDialogueCutin('eventMatiaAllowance', { player: player.name, money: formatMoney(allowance) }, { theme: 'gold', charType: 'matia', autoCloseMs: getCutinAutoCloseMs(player, 1700) });
-    }
-}
-
-// 影1〜影4 突発イベント（ヒット時は4人から各25%）
-async function triggerKageEvent(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    const pick = Math.floor(_rand() * 4);
-    const autoMs = getCutinAutoCloseMs(player, 1800);
-
-    if (hasActiveNoah(player)) {
-        const kageName = CHAR_NAMES[`kage${pick + 1}`] || '影';
-        await showNoahBlockCutin(player, `${kageName}の妨害`, player);
-        return;
-    }
-
-    if (pick === 0) {
-        // 影1：鹿児島へ強制ワープ（ワープ先での物件購入はなし）
-        const prevPos = player.pos;
-        const kagoIdx = cityMap['kagoshima'] ? cityMap['kagoshima'].nodeIndex : player.pos;
-        player.pos = kagoIdx;
-        player.prevPos = -1;
-        updateKartPositionsOnSameTile();
-        checkBorderCrossing(player, prevPos, kagoIdx);
-        updateHUD();
-
-        sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75;
-        await showDialogueCutin('kage1', { player: player.name }, {
-            theme: 'danger', charType: 'kage', autoCloseMs: autoMs
-        });
-    } else if (pick === 1) {
-        // 影2：次のターンから3回休み
-        player.skipTurns = (player.skipTurns || 0) + 3;
-        updateHUD();
-
-        sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75;
-        await showDialogueCutin('kage2', { player: player.name }, {
-            theme: 'danger', charType: 'kage', autoCloseMs: autoMs
-        });
-    } else if (pick === 2) {
-        // 影3：1億円（10,000万円）没収（1億円未満でもそのまま減算）
-        const loss = 10000;
-        player.money -= loss;
-        showFloatingMoney(-loss);
-        updateHUD();
-
-        sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1700); cameraShake = 0.85;
-        await showDialogueCutin('kage3', { player: player.name, money: formatMoney(loss) }, {
-            theme: 'danger', charType: 'kage', autoCloseMs: autoMs
-        });
-    } else {
-        // 影4：全カード没収（0枚時は不発メッセージ）
-        const lostCount = player.cards.length;
-        if (lostCount > 0) {
-            player.cards = [];
-            player.noahExpiries = [];
-            updateHUD();
-            sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1700); cameraShake = 0.8;
-            await showDialogueCutin('kage4', { player: player.name, count: lostCount }, {
-                theme: 'danger', charType: 'kage', autoCloseMs: autoMs
-            });
-        } else {
-            sfx.bad();
-            await showDialogueCutin('kage4Zero', { player: player.name }, {
-                theme: 'danger', charType: 'kage', autoCloseMs: autoMs
-            });
-        }
-    }
-}
-
-// 子供の天使（1/100）：目的地到着カードを特別付与（満杯でも9枚目として受取OK）
-async function triggerAngelEvent(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    player.cards.push('goalwarp');
-    updateHUD();
-
-    sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1600); spawnConfettiBurst(player.pos, 95);
-    await showDialogueCutin('eventAngel', { player: player.name }, {
-        theme: 'gold', charType: 'angel', autoCloseMs: getCutinAutoCloseMs(player, 1900)
-    });
-}
-
-// ギャンブルマン（1/80）：ルーレットで偶数なら所持金2倍、奇数なら半分（0円以下は不発）
-async function triggerGambleEvent(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    const autoMs = getCutinAutoCloseMs(player, 1900);
-
-    if (player.money <= 0) {
-        sfx.bad();
-        await showDialogueCutin('eventGambleZero', { player: player.name }, {
-            theme: 'danger', charType: 'gambleman', autoCloseMs: autoMs
-        });
-        return;
-    }
-
-    const res = await runGambleRoulette(player.name, player.money, sessionId);
-    if (!res || sessionId !== gameSessionId) return;
-
-    if (res.isEven) {
-        const gain = player.money;
-        player.money += gain;
-        showFloatingMoney(gain);
-        updateHUD();
-        sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1600); spawnConfettiBurst(player.pos, 90);
-        await showDialogueCutin('eventGambleEven', {
-            player: player.name, roll: res.roll, money: formatMoney(gain)
-        }, { theme: 'gold', charType: 'gambleman', autoCloseMs: autoMs });
-    } else {
-        const loss = Math.floor(player.money / 2);
-        player.money -= loss;
-        showFloatingMoney(-loss);
-        updateHUD();
-        sfx.danger(); triggerSpeedLines(true, 1500); cameraShake = 0.7;
-        await showDialogueCutin('eventGambleOdd', {
-            player: player.name, roll: res.roll, money: formatMoney(loss)
-        }, { theme: 'danger', charType: 'gambleman', autoCloseMs: autoMs });
-    }
-}
-
-// ジジ（1/100）：10億円（100,000万円）を贈呈
-async function triggerJijiEvent(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    const gift = 100000;
-    player.money += gift;
-    showFloatingMoney(gift);
-    updateHUD();
-
-    sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1800); cameraShake = 0.75; spawnConfettiBurst(player.pos, 110);
-    await showDialogueCutin('eventJiji', { player: player.name, money: formatMoney(gift) }, {
-        theme: 'gold', charType: 'jiji', autoCloseMs: getCutinAutoCloseMs(player, 1900)
-    });
-}
-
-// 突発イベント合算抽選（1行動につき最大1つ発生：影1/12・ギャンブルマン1/80・子供の天使1/100・ジジ1/288）
-async function rollSuddenEvent(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    const r = _rand();
-    const pKage = 1 / 96;
-    const pGamble = 1 / 80;
-    const pAngel = 1 / 100;
-    const pJiji = 1 / 288;
-
-  if (r < pKage) {
-        await triggerKageEvent(player, sessionId);
-    } else if (r < pKage + pGamble) {
-        await triggerGambleEvent(player, sessionId);
-    } else if (r < pKage + pGamble + pAngel) {
-        await triggerAngelEvent(player, sessionId);
-    } else if (r < pKage + pGamble + pAngel + pJiji) {
-        await triggerJijiEvent(player, sessionId);
-    }
-}
-
-async function resolveArrival(player, sessionId, fromDice = false) {
-    if (sessionId !== gameSessionId) return;
-    const node = nodes[player.pos];
-
-    if (node.cityId && node.cityId === gameState.goalCityId) {
-        const bonus = 8000 + gameState.year * 2000;
-        player.money += bonus;
-        sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1600); cameraShake = 0.7;
-        spawnConfettiBurst(player.pos, 90); showFloatingMoney(bonus); updateHUD();
-
-        await showDialogueCutin('goalArrival', {
-            player: player.name, city: node.city.name, money: formatMoney(bonus)
-        }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 2000) });
-        if (sessionId !== gameSessionId) return;
-
-        if (gameState.players.length >= 2) {
-            let farthestIdx = -1, maxDist = -1;
-            gameState.players.forEach((p, idx) => {
-                if (idx === player.index) return;
-                const d = gameState.goalDistMap ? gameState.goalDistMap[p.pos] : 0;
-                if (d > maxDist) { maxDist = d; farthestIdx = idx; }
-            });
-            if (farthestIdx >= 0) {
-                const victim = gameState.players[farthestIdx];
-                if (hasActiveNoah(victim)) {
-                    await showNoahBlockCutin(victim, `${CHAR_NAMES.bonby}の憑依`, player);
-                    if (sessionId !== gameSessionId) return;
-                } else {
-                    gameState.bonbyOwnerIndex = farthestIdx;
-                    gameState.bonbyMonths = 0;
-                    gameState.bonbyIsKing = false;
-                    updateBonby3DAppearance(false);
-                    if (bonby3D) bonby3D.visible = true;
-                    sfx.danger(); triggerSpeedLines(true, 1200); updateHUD();
-
-                    await showDialogueCutin('bonbyAttach', { target: victim.name }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-                    if (sessionId !== gameSessionId) return;
-                }
-            }
-        }
-
-        const nextGoal = pickNextGoalCity(node.cityId);
-        showToast(`🎯 次の目的地は「${nextGoal.country} ${nextGoal.name}」に決定！`, 6000);
-        updateHUD();
-        await _animSleep(2200);
-        if (sessionId !== gameSessionId) return;
-    }
-
-    if (node.kind === 'city') {
-        if (player.isCpu) {
-            await handleCpuPropertyPurchase(player, node.cityId, sessionId);
-        } else if (!_isOnline() || _canControl()) {
-            // END_PROP の配信は openPropertyModal 終了時に ui.js 側で1回のみ行う
-            await openPropertyModal(player, node.cityId);
-            if (sessionId !== gameSessionId) return;
-        } else {
-            await waitForOnlinePropertyEnd(player.name, node.city ? node.city.name : '');
-        }
-    } else if (node.kind === 'blue') {
-        const gain = (400 + Math.floor(_rand() * 8) * 200) * (1 + Math.floor(gameState.year / 4));
-        player.money += gain; sfx.coin(); showFloatingMoney(gain);
-        showToast(`🔵 プラスマス！ ${formatMoney(gain)} をゲット！`, 6000);
-        updateHUD();
-        await _animSleep(2200);
-    } else if (node.kind === 'red') {
-        const loss = (300 + Math.floor(_rand() * 7) * 200) * (1 + Math.floor(gameState.year / 4));
-        player.money -= loss; sfx.bad(); showFloatingMoney(-loss);
-        showToast(`⚫ マイナスマス… ${formatMoney(loss)} を失った！`, 6000);
-        updateHUD();
-        await _animSleep(2200);
-    } else if (node.kind === 'yellow') {
-        const cardId = pickWeightedCard(YELLOW_CARD_WEIGHTS);
-        const def = CARD_DEFS[cardId];
-        if (player.cards.length < 8) {
-            player.cards.push(cardId);
-            updateHUD();
-            if (cardId === 'ecshop') {
-                // フェレ登場カットインで「物件ECサイトカード」を付与
-                sfx.fanfare();
-                triggerFlash();
-                triggerSpeedLines(false, 1500);
-                spawnConfettiBurst(player.pos, 75);
-                await showDialogueCutin('eventFereCardGet', { player: player.name }, {
-                    theme: 'speed',
-                    charType: 'fere',
-                    autoCloseMs: getCutinAutoCloseMs(player, 1800)
-                });
-            } else {
-                sfx.coin(); spawnConfettiBurst(player.pos, 32);
-                const extra = def.type === 'move'
-                    ? (def.fixedDice ? '（1〜10指定）' : `（サイコロ${def.dice}個）`)
-                    : '';
-                showToast(`⚪ カードマス！ 「${def.icon} ${def.name}${extra}」を取得した！`, 6000);
-                await _animSleep(2500);
-            }
-        } else {
-            showToast('⚪ カードマス！ しかしカードがいっぱいで持てなかった！', 6000);
-            updateHUD();
-            await _animSleep(2500);
-        }
-    } else if (node.kind === 'green') {
-        await triggerOrangeEvent(player, sessionId);
-    }
-
-    if (sessionId !== gameSessionId) return;
-
-    // 到着マスイベント終了後、西太郎・ヤンソンの悪さの前に突発イベント合算抽選（サイコロ行動時のみ）
-    if (fromDice) {
-        await rollSuddenEvent(player, sessionId);
-        if (sessionId !== gameSessionId) return;
-    }
-
-    if (gameState.bonbyOwnerIndex === player.index) {
-        await triggerBonbyMischief(player, sessionId);
-        if (sessionId !== gameSessionId) return;
-    }
-
-    await endTurn(sessionId);
-}
-
-async function triggerBonbyMischief(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-
-    gameState.bonbyMonths++;
-    if (!gameState.bonbyIsKing && gameState.bonbyMonths >= 6) {
-        gameState.bonbyIsKing = true;
-        updateBonby3DAppearance(true);
-        sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1700); cameraShake = 0.85; updateHUD();
-
-        await showDialogueCutin('yansonTransform', { player: player.name }, {
-            theme: 'purple', charType: 'king', autoCloseMs: getCutinAutoCloseMs(player, 1800)
-        });
-        if (sessionId !== gameSessionId) return;
-    }
-
-    const isKing = gameState.bonbyIsKing;
-    const charName = isKing ? CHAR_NAMES.king : CHAR_NAMES.bonby;
-    const charType = isKing ? 'king' : 'bonby';
-    const power = isKing ? 2 : 1;
-    const negTheme = isKing ? 'purple' : 'danger';
-    const autoMs = getCutinAutoCloseMs(player, 1600);
-    const pick = Math.floor(_rand() * 10);
-
-    // マイナス悪さ（0:現金没収・1:カード没収・2:物件没収・3:強制遠回り）はノアの箱船カードで完全防御
-    if (pick <= 3 && hasActiveNoah(player)) {
-        const effectLabels = [
-            `${charName}の現金没収`,
-            `${charName}のカード没収`,
-            `${charName}の物件没収`,
-            `${charName}の強制ワープ`
-        ];
-        await showNoahBlockCutin(player, effectLabels[pick], player);
-        return;
-    }
-
-    if (pick === 0) {
-        const ratePct = isKing ? 50 : 25;
-        const loss = player.money > 0 ? Math.floor(player.money * (ratePct / 100)) : 0;
-        if (loss > 0) {
-            player.money -= loss; sfx.danger(); triggerSpeedLines(true, isKing ? 1500 : 1200);
-            cameraShake = isKing ? 0.8 : 0.5; if (isKing) triggerFlash();
-            showFloatingMoney(-loss); updateHUD();
-            await showDialogueCutin('bonbyCash', { char: charName, rate: ratePct, money: formatMoney(loss), player: player.name }, { theme: negTheme, charType, autoCloseMs: autoMs });
-        } else {
-            sfx.bad();
-            await showDialogueCutin('bonbyCashZero', { char: charName, player: player.name }, { theme: negTheme, charType, autoCloseMs: autoMs });
-        }
-    } else if (pick === 1) {
-        const lostNames = [];
-        for (let k = 0; k < power; k++) {
-            if (player.cards.length === 0) break;
-            const rIdx = Math.floor(_rand() * player.cards.length);
-            const cid = transferCardWithMeta(player, rIdx, null);
-            lostNames.push(CARD_DEFS[cid] ? CARD_DEFS[cid].name : cid);
-        }
-        updateHUD();
-        if (lostNames.length > 0) {
-            sfx.danger(); triggerSpeedLines(true, 1200); cameraShake = isKing ? 0.7 : 0.45;
-            await showDialogueCutin('bonbyCardLose', { char: charName, card: lostNames.join('・'), player: player.name }, { theme: negTheme, charType, autoCloseMs: autoMs });
-        } else {
-            sfx.bad();
-            await showDialogueCutin('bonbyCardLoseZero', { char: charName, player: player.name }, { theme: negTheme, charType, autoCloseMs: autoMs });
-        }
-    } else if (pick === 2) {
-        const ownedList = [];
-        Object.entries(gameState.properties).forEach(([cityId, list]) => {
-            list.forEach(item => { if (item.ownerIndex === player.index) ownedList.push({ cityId, item }); });
-        });
-        const lostProps = [];
-        for (let k = 0; k < power; k++) {
-            if (ownedList.length === 0) break;
-            const rIdx = Math.floor(_rand() * ownedList.length);
-            const chosen = ownedList.splice(rIdx, 1)[0];
-            chosen.item.ownerIndex = null;
-            lostProps.push(chosen.item.name);
-        }
-        if (lostProps.length > 0) {
-            rebuildPropertyFlags(); updateHUD(); sfx.danger(); triggerSpeedLines(true, 1400);
-            cameraShake = isKing ? 0.85 : 0.55; if (isKing) triggerFlash();
-            await showDialogueCutin('bonbyPropLose', { char: charName, prop: lostProps.join('・'), player: player.name }, { theme: negTheme, charType, autoCloseMs: autoMs });
-        } else {
-            sfx.bad();
-            await showDialogueCutin('bonbyPropLoseZero', { char: charName, player: player.name }, { theme: negTheme, charType, autoCloseMs: autoMs });
-        }
-    } else if (pick === 3) {
-        // 強制ワープ：西太郎＝現在地から目的地までの距離＋60マス／ヤンソン＝＋120マス
-        const distMap = gameState.goalDistMap;
-        const prevPos = player.pos;
-        let targetNodeIdx = player.pos;
-        if (distMap && nodes.length > 0) {
-            const curDist = (distMap[player.pos] >= 0) ? distMap[player.pos] : 0;
-            const desiredDist = curDist + (isKing ? 120 : 60);
-
-            let bestDiff = Infinity;
-            let candidates = [];
-            for (let idx = 0; idx < nodes.length; idx++) {
-                const d = distMap[idx];
-                if (d < 0) continue;
-                const diff = Math.abs(d - desiredDist);
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    candidates = [idx];
-                } else if (diff === bestDiff) {
-                    candidates.push(idx);
-                }
-            }
-            if (candidates.length > 0) {
-                targetNodeIdx = candidates[Math.floor(_rand() * candidates.length)];
-            }
-        }
-        player.pos = targetNodeIdx; player.prevPos = -1;
-        updateKartPositionsOnSameTile(); checkBorderCrossing(player, prevPos, targetNodeIdx); updateHUD();
-        sfx.boost(); triggerSpeedLines(true, 1400); cameraShake = 0.6;
-        await showDialogueCutin('bonbyMoveFar', { char: charName, dist: distMap ? distMap[targetNodeIdx] : '--', player: player.name }, { theme: negTheme, charType, autoCloseMs: autoMs });
-    } else if (pick === 4) {
-        const distMap = gameState.goalDistMap;
-        const others = gameState.players.filter(p => p.index !== player.index);
-        let closestOther = null, minDist = Infinity;
-        others.forEach(p => {
-            const d = distMap ? distMap[p.pos] : 999;
-            if (d < minDist) { minDist = d; closestOther = p; }
-        });
-        const myDist = distMap ? distMap[player.pos] : 999;
-        if (closestOther && minDist < myDist) {
-            const prevPos = player.pos;
-            player.pos = closestOther.pos; player.prevPos = -1;
-            updateKartPositionsOnSameTile(); checkBorderCrossing(player, prevPos, player.pos); updateHUD();
-            sfx.fanfare(); triggerFlash(); spawnConfettiBurst(player.pos, 60);
-            await showDialogueCutin('bonbyMoveNear', { char: charName, target: closestOther.name, player: player.name }, { theme: 'gold', charType, autoCloseMs: autoMs });
-        } else {
-            sfx.click();
-            await showDialogueCutin('bonbyMoveNearSelf', { char: charName, player: player.name }, { theme: 'speed', charType, autoCloseMs: autoMs });
-        }
-    } else if (pick >= 5 && pick <= 8) {
-        sfx.click();
-        await showDialogueCutin(`bonbyTalk${pick - 4}`, { char: charName, player: player.name }, { theme: isKing ? 'purple' : 'speed', charType, autoCloseMs: getCutinAutoCloseMs(player, 1400) });
-    } else {
-        // 自分以外かつカードを1枚以上所持しているプレイヤーを総資産順に抽出
-        const candidates = gameState.players
-            .filter(p => p.index !== player.index && Array.isArray(p.cards) && p.cards.length > 0)
-            .sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index));
-        const target = candidates[0];
-
-        if (target && player.cards.length < 8) {
-            const stolenNames = [];
-            for (let k = 0; k < power; k++) {
-                if (target.cards.length === 0 || player.cards.length >= 8) break;
-                // 相手がノア所持中なら、ノアの箱船カード自体のみ奪取対象（期限を引き継ぐ）
-                let rIdx = Math.floor(_rand() * target.cards.length);
-                if (hasActiveNoah(target)) {
-                    const noahIdx = target.cards.indexOf('noah');
-                    if (noahIdx >= 0) rIdx = noahIdx;
-                }
-                const cid = transferCardWithMeta(target, rIdx, player);
-                stolenNames.push(CARD_DEFS[cid] ? CARD_DEFS[cid].name : cid);
-            }
-            updateHUD(); sfx.fanfare(); triggerFlash(); spawnConfettiBurst(player.pos, 55);
-            await showDialogueCutin('bonbyCardSteal', { char: charName, target: target.name, card: stolenNames.join('・'), player: player.name }, { theme: 'gold', charType, autoCloseMs: autoMs });
-        } else {
-            sfx.bad();
-            await showDialogueCutin('bonbyCardStealFail', { char: charName, player: player.name }, { theme: isKing ? 'purple' : 'speed', charType, autoCloseMs: autoMs });
-        }
-    }
-}
-
-async function celebrateCityMonopoly(player, cityId) {
-    const city = cityMap[cityId];
-    if (!city) return;
-    sfx.fanfare(); triggerFlash(); spawnConfettiBurst(city.nodeIndex, 80);
-    await showDialogueCutin('cityMonopoly', { player: player.name, city: city.name }, {
-        theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1600)
-    });
-}
-
-async function handleCpuPropertyPurchase(player, cityId, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    const city = cityMap[cityId];
-    const list = gameState.properties[cityId];
-    if (!city || !list) return;
-
-    const wasMonopoly = list.every(p => p.ownerIndex === player.index);
-    const reserve = player.cpuLevel === 'strong' ? 500 : (player.cpuLevel === 'normal' ? 1500 : 3000);
-    const buyProb = player.cpuLevel === 'strong' ? 0.95 : (player.cpuLevel === 'normal' ? 0.75 : 0.45);
-    let boughtCount = 0;
-
-    for (const prop of list) {
-        if (prop.ownerIndex === null && player.money - prop.price >= reserve && _rand() < buyProb) {
-            player.money -= prop.price;
-            prop.ownerIndex = player.index;
-            boughtCount++;
-        }
-    }
-
-    if (boughtCount > 0) {
-        sfx.coin(); rebuildPropertyFlags(); updateHUD();
-        showToast(`🏙️ ${player.name} が ${city.name} で物件を${boughtCount}件購入！`, 6000);
-        await _animSleep(2000);
-        if (sessionId !== gameSessionId) return;
-        if (!wasMonopoly && list.every(p => p.ownerIndex === player.index)) {
-            await celebrateCityMonopoly(player, cityId);
-        }
-    } else {
-        await _animSleep(350);
-    }
-}
-
-// CPU用：物件ECサイトカードによる全都市リモート購入（全端末同一シードで決定論的に実行）
-async function handleCpuEcPropertyPurchase(player, sessionId) {
-    if (sessionId !== gameSessionId) return;
-    const reserve = player.cpuLevel === 'strong' ? 500 : (player.cpuLevel === 'normal' ? 1500 : 3000);
-    const buyProb = player.cpuLevel === 'strong' ? 0.92 : (player.cpuLevel === 'normal' ? 0.72 : 0.50);
-
-    const wasMonopolyMap = {};
-    const candidates = [];
-    CITIES.forEach(c => {
-        const list = gameState.properties[c.id];
-        if (!Array.isArray(list)) return;
-        wasMonopolyMap[c.id] = list.length > 0 && list.every(p => p.ownerIndex === player.index);
-        list.forEach((prop, propIdx) => {
-            if (prop.ownerIndex === null || prop.ownerIndex === undefined) {
-                candidates.push({ cityId: c.id, cityName: c.name, propIdx, prop });
-            }
-        });
-    });
-
-    // 高収益率・高額物件を優先して検討
-    candidates.sort((a, b) => {
-        if (b.prop.rate !== a.prop.rate) return b.prop.rate - a.prop.rate;
-        return b.prop.price - a.prop.price;
-    });
-
-    let boughtCount = 0;
-    let totalSpent = 0;
-    const touchedCityIds = new Set();
-
-    for (const item of candidates) {
-        if (player.money - item.prop.price < reserve) continue;
-        if (_rand() < buyProb) {
-            player.money -= item.prop.price;
-            item.prop.ownerIndex = player.index;
-            boughtCount++;
-            totalSpent += item.prop.price;
-            touchedCityIds.add(item.cityId);
-            if (boughtCount >= 12) break;
-        }
-    }
-
-    if (boughtCount > 0) {
-        sfx.coin();
-        showFloatingMoney(-totalSpent);
-        rebuildPropertyFlags();
-        updateHUD();
-        showToast(`🛒 ${player.name} が物件ECサイトで計${boughtCount}件（${formatMoney(totalSpent)}）を購入！`, 6000);
-        await _animSleep(2000);
-        if (sessionId !== gameSessionId) return;
-
-        for (const cid of touchedCityIds) {
-            const list = gameState.properties[cid] || [];
-            if (!wasMonopolyMap[cid] && list.length > 0 && list.every(p => p.ownerIndex === player.index)) {
-                await celebrateCityMonopoly(player, cid);
-                if (sessionId !== gameSessionId) return;
-            }
-        }
-    } else {
-        showToast(`🛒 ${player.name} は物件ECサイトを閲覧したが、購入を見送った`, 4500);
-        await _animSleep(800);
-    }
-}
-
-async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget = null, fromOnline = false) {
-    const cid = player.cards[cardIdx];
-    const def = CARD_DEFS[cid];
-    if (!def) return;
-
-    // 自動発動（パッシブ）カードは手動使用不可
-    if (def.passive) {
-        showToast(`${def.icon} ${def.name}は所持しているだけで自動発動します！（${getNoahUntilLabel(player)}まで有効）`, 5500);
-        return;
-    }
-
-    // 物件ECサイトカード（どこにいても全都市の物件を所持金に応じて購入可能）
-    if (def.ecShop || cid === 'ecshop') {
-        if (!hasAnyAvailableProperty()) {
-            showToast(`${def.icon} 購入できる未所有物件が残っていません！`, 5500);
-            return;
-        }
-        if (_isOnline() && !fromOnline) {
-            isPlayerInputReady = false;
-            updateHUD();
-            await pushOnlineAction('USE_CARD', { cardIdx, target: null });
-            return;
-        }
-
-        isPlayerInputReady = false;
-        player.cards.splice(cardIdx, 1);
-        updateHUD();
-
-        sfx.fanfare();
-        triggerFlash();
-        triggerSpeedLines(false, 1600);
-        spawnConfettiBurst(player.pos, 85);
-
-        await showDialogueCutin('cardEcShop', { player: player.name }, {
-            theme: 'speed',
-            charType: 'fere',
-            autoCloseMs: getCutinAutoCloseMs(player, 1800)
-        });
-        if (sessionId !== gameSessionId) return;
-
-        if (player.isCpu) {
-            await handleCpuEcPropertyPurchase(player, sessionId);
-        } else if (!_isOnline() || _canControl()) {
-            if (typeof openEcShopModal === 'function') {
-                await openEcShopModal(player);
-            }
-            if (sessionId !== gameSessionId) return;
-        } else {
-            await waitForOnlinePropertyEnd(player.name, '物件ECサイト');
-        }
-
-        if (sessionId !== gameSessionId) return;
-        if (gameState.bonbyOwnerIndex === player.index) {
-            await triggerBonbyMischief(player, sessionId);
-            if (sessionId !== gameSessionId) return;
-        }
-        await endTurn(sessionId);
-        return;
-    }
-
-    // 目的地到着カード（現在の目的地へ即ワープ＆ゴール）
-    if (def.goalWarp) {
-        const goalCity = cityMap[gameState.goalCityId];
-        if (!goalCity) return;
-
-        if (_isOnline() && !fromOnline) {
-            isPlayerInputReady = false;
-            updateHUD();
-            await pushOnlineAction('USE_CARD', { cardIdx, target: null });
-            return;
-        }
-
-        isPlayerInputReady = false;
-        player.cards.splice(cardIdx, 1);
-
-        const prevPos = player.pos;
-        const goalNodeIdx = goalCity.nodeIndex;
-        player.pos = goalNodeIdx;
-        player.prevPos = -1;
-        updateKartPositionsOnSameTile();
-        checkBorderCrossing(player, prevPos, goalNodeIdx);
-        updateHUD();
-
-        sfx.fanfare();
-        triggerFlash();
-        triggerSpeedLines(false, 1700);
-        spawnConfettiBurst(goalNodeIdx, 95);
-
-        await showDialogueCutin('cardGoalWarp', {
-            player: player.name,
-            city: goalCity.name
-        }, {
-            theme: 'gold',
-            charType: 'angel',
-            autoCloseMs: getCutinAutoCloseMs(player, 1800)
-        });
-
-        if (sessionId !== gameSessionId) return;
-        await resolveArrival(player, sessionId, false);
-        return;
-    }
-
-    // サイコロの目指定カード（1〜10選択）
-    if (def.fixedDice) {
-        let chosenVal = presetTarget;
-        if (chosenVal === null || chosenVal === undefined) {
-            chosenVal = await openFixedDiceModal(player, def);
-            if (!chosenVal || sessionId !== gameSessionId) return;
-        }
-
-        if (_isOnline() && !fromOnline) {
-            isPlayerInputReady = false;
-            updateHUD();
-            await pushOnlineAction('USE_CARD', { cardIdx, target: chosenVal });
-            return;
-        }
-
-        isPlayerInputReady = false;
-        player.cards.splice(cardIdx, 1);
-        updateHUD();
-
-        sfx.boost();
-        triggerSpeedLines(false, 1100);
-        showToast(`${def.icon} ${player.name} は「${def.name}」で【${chosenVal}】を指定した！`, 6000);
-
-        if (sessionId !== gameSessionId) return;
-        await rollDiceAndMove(1, sessionId, chosenVal, fromOnline);
-        return;
-    }
-
-    if (def.type === 'attack') {
-        // YKカード：対象選択なしで即発動（ノアの箱船カード所持者は完全防御）
-        if (cid === 'yk') {
-            if (gameState.players.length < 2) {
-                showToast(`${def.icon} 対象にできる他のプレイヤーがいません！`, 6000);
-                return;
-            }
-            if (_isOnline() && !fromOnline) {
-                isPlayerInputReady = false;
-                updateHUD();
-                await pushOnlineAction('USE_CARD', { cardIdx, target: null });
-                return;
-            }
-
-            isPlayerInputReady = false;
-            player.cards.splice(cardIdx, 1);
-
-            const protectedPlayers = [];
-            const protectedIndexSet = new Set();
-
-            gameState.players.forEach(other => {
-                if (other.index === player.index) return;
-                if (hasActiveNoah(other)) {
-                    protectedPlayers.push(other);
-                    protectedIndexSet.add(other.index);
-                    return;
-                }
-                other.money = 0;
-                other.cards = [];
-                other.noahExpiries = [];
-            });
-
-            Object.values(gameState.properties).forEach(list => {
-                list.forEach(item => {
-                    if (
-                        item.ownerIndex !== null &&
-                        item.ownerIndex !== undefined &&
-                        item.ownerIndex !== player.index &&
-                        !protectedIndexSet.has(item.ownerIndex)
-                    ) {
-                        item.ownerIndex = null;
-                    }
-                });
-            });
-
-            gameState.bonbyOwnerIndex = -1;
-            gameState.bonbyMonths = 0;
-            gameState.bonbyIsKing = false;
-            updateBonby3DAppearance(false);
-            if (bonby3D) bonby3D.visible = false;
-
-            rebuildPropertyFlags();
-            updateHUD();
-
-            sfx.danger();
-            triggerFlash();
-            triggerSpeedLines(true, 2200);
-            cameraShake = 1.1;
-
-            await showDialogueCutin('cardYK', { player: player.name }, {
-                theme: 'purple',
-                charType: 'homunculus',
-                autoCloseMs: getCutinAutoCloseMs(player, 2200)
-            });
-            if (sessionId !== gameSessionId) return;
-
-            for (const prot of protectedPlayers) {
-                await showNoahBlockCutin(prot, def.name, player);
-                if (sessionId !== gameSessionId) return;
-            }
-
-            await endTurn(sessionId);
-            return;
-        }
-
-        if (cid === 'cardsteal') {
-            if (!gameState.players.some(p => p.index !== player.index && p.cards.length > 0)) {
-                showToast(`${def.icon} カードを所持している他プレイヤーがいません！`, 6000);
-                return;
-            }
-            let selection = presetTarget;
-            if (!selection || selection.targetIndex === undefined || selection.cardIndex === undefined) {
-                selection = await openCardStealModal(player);
-                if (!selection || sessionId !== gameSessionId) return;
-            }
-            const target = gameState.players[selection.targetIndex];
-            if (!target || target.cards.length === 0 || selection.cardIndex < 0 || selection.cardIndex >= target.cards.length) return;
-
-            if (_isOnline() && !fromOnline) {
-                isPlayerInputReady = false;
-                updateHUD();
-                await pushOnlineAction('USE_CARD', { cardIdx, target: selection });
-                return;
-            }
-
-            isPlayerInputReady = false;
-            player.cards.splice(cardIdx, 1);
-
-            const targetCid = target.cards[selection.cardIndex];
-            // ノアの箱船カード自体を奪う場合のみ成立（有効期限を引き継ぐ）。それ以外のカード強奪は防御される。
-            if (targetCid !== 'noah' && hasActiveNoah(target)) {
-                updateHUD();
-                await showNoahBlockCutin(target, def.name, player);
-            } else {
-                const stolenCid = transferCardWithMeta(target, selection.cardIndex, player);
-                updateHUD();
-
-                sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6; spawnConfettiBurst(player.pos, 65);
-                await showDialogueCutin('cardStealCard', {
-                    player: player.name, target: target.name, card: CARD_DEFS[stolenCid] ? CARD_DEFS[stolenCid].name : stolenCid
-                }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-            }
-
-            if (sessionId !== gameSessionId) return;
-            if (gameState.bonbyOwnerIndex === player.index) {
-                await triggerBonbyMischief(player, sessionId);
-                if (sessionId !== gameSessionId) return;
-            }
-            await endTurn(sessionId);
-            return;
-        }
-
-        if (cid === 'propsteal') {
-            const anyOtherProps = gameState.players.some(p => p.index !== player.index && getTopPropertyCandidates(p.index).length > 0);
-            if (!anyOtherProps) {
-                showToast(`${def.icon} 物件を所有している他プレイヤーがいません！`, 6000);
-                return;
-            }
-        }
-
-        if (cid === 'passbonby' && gameState.bonbyOwnerIndex !== player.index) {
-            showToast(`${def.icon} ${def.name}は自分に${CHAR_NAMES.bonby}・${CHAR_NAMES.king}が憑いている時だけ使えます！`, 6000);
-            return;
-        }
-        if ((cid === 'steal' || cid === 'passbonby' || cid === 'propsteal') && gameState.players.length < 2) {
-            showToast('対象にできる他のプレイヤーがいません！', 6000);
-            return;
-        }
-
-        let targetIdx = presetTarget;
-        if (targetIdx === null || targetIdx === undefined) {
-            targetIdx = await openTargetModal(player, def);
-            if (targetIdx === null || sessionId !== gameSessionId) return;
-        }
-        const target = gameState.players[targetIdx];
-        if (!target) return;
-
-        if (cid === 'propsteal') {
-            const topCandidates = getTopPropertyCandidates(target.index);
-            if (topCandidates.length === 0) {
-                showToast(`${def.icon} ${target.name} は所有物件を持っていません！`, 6000);
-                return;
-            }
-
-            if (_isOnline() && !fromOnline) {
-                isPlayerInputReady = false;
-                updateHUD();
-                await pushOnlineAction('USE_CARD', { cardIdx, target: targetIdx });
-                return;
-            }
-
-            isPlayerInputReady = false;
-            player.cards.splice(cardIdx, 1);
-
-            if (hasActiveNoah(target)) {
-                updateHUD();
-                await showNoahBlockCutin(target, def.name, player);
-                if (sessionId !== gameSessionId) return;
-                if (gameState.bonbyOwnerIndex === player.index) {
-                    await triggerBonbyMischief(player, sessionId);
-                    if (sessionId !== gameSessionId) return;
-                }
-                await endTurn(sessionId);
-                return;
-            }
-
-            const chosen = topCandidates[Math.floor(_rand() * topCandidates.length)];
-            const cityProps = gameState.properties[chosen.cityId] || [];
-            const wasMonopoly = cityProps.length > 0 && cityProps.every(p => p.ownerIndex === player.index);
-
-            chosen.item.ownerIndex = player.index;
-            rebuildPropertyFlags();
-            updateHUD();
-
-            sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1500); cameraShake = 0.65; spawnConfettiBurst(player.pos, 75);
-            await showDialogueCutin('cardPropSteal', {
-                player: player.name,
-                target: target.name,
-                prop: chosen.item.name,
-                city: chosen.cityName,
-                money: formatMoney(chosen.item.price)
-            }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-
-            if (sessionId !== gameSessionId) return;
-
-            if (!wasMonopoly && cityProps.length > 0 && cityProps.every(p => p.ownerIndex === player.index)) {
-                await celebrateCityMonopoly(player, chosen.cityId);
-                if (sessionId !== gameSessionId) return;
-            }
-
-            if (gameState.bonbyOwnerIndex === player.index) {
-                await triggerBonbyMischief(player, sessionId);
-                if (sessionId !== gameSessionId) return;
-            }
-            await endTurn(sessionId);
-            return;
-        }
-
-        if (_isOnline() && !fromOnline) {
-            isPlayerInputReady = false;
-            updateHUD();
-            await pushOnlineAction('USE_CARD', { cardIdx, target: targetIdx });
-            return;
-        }
-
-        isPlayerInputReady = false;
-        player.cards.splice(cardIdx, 1);
-        updateHUD();
-
-        const targetCol = KART_COLORS.find(c => c.id === target.colorId) || KART_COLORS[0];
-
-        if (cid === 'hiroshima') {
-            const isSelf = (target.index === player.index);
-            if (!isSelf && hasActiveNoah(target)) {
-                await showNoahBlockCutin(target, def.name, player);
-            } else {
-                const prevPos = target.pos;
-                const hiroshimaIdx = cityMap['hiroshima'].nodeIndex;
-                target.pos = hiroshimaIdx; target.prevPos = -1;
-                updateKartPositionsOnSameTile(); checkBorderCrossing(target, prevPos, hiroshimaIdx);
-                sfx.boost(); triggerFlash(); triggerSpeedLines(false, 1600); cameraShake = 0.65; spawnConfettiBurst(hiroshimaIdx, 70); updateHUD();
-
-                await showDialogueCutin(isSelf ? 'cardHiroshimaSelf' : 'cardHiroshimaOther', {
-                    player: player.name, target: target.name
-                }, { theme: 'speed', charType: isSelf ? 'guide' : 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-            }
-        } else if (cid === 'steal') {
-            if (hasActiveNoah(target)) {
-                await showNoahBlockCutin(target, def.name, player);
-            } else {
-                const stealAmt = target.money > 0 ? Math.floor(target.money * 0.25) : 0;
-                if (stealAmt > 0) {
-                    target.money -= stealAmt; player.money += stealAmt;
-                    sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6;
-                    spawnConfettiBurst(player.pos, 65); showFloatingMoney(stealAmt); updateHUD();
-                    await showDialogueCutin('cardStealSuccess', {
-                        player: player.name, target: target.name, money: formatMoney(stealAmt)
-                    }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-                } else {
-                    sfx.bad();
-                    await showDialogueCutin('cardStealFail', {
-                        player: player.name, target: target.name
-                    }, { theme: 'danger', charType: 'president_panic', suitColor: targetCol.hex, autoCloseMs: getCutinAutoCloseMs(player, 1600) });
-                }
-            }
-        } else if (cid === 'passbonby') {
-            if (hasActiveNoah(target)) {
-                await showNoahBlockCutin(target, def.name, player);
-            } else {
-                const prevCharName = gameState.bonbyIsKing ? CHAR_NAMES.king : CHAR_NAMES.bonby;
-                gameState.bonbyOwnerIndex = target.index; gameState.bonbyMonths = 0; gameState.bonbyIsKing = false;
-                updateBonby3DAppearance(false); if (bonby3D) bonby3D.visible = true;
-                sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75; updateHUD();
-                await showDialogueCutin('cardPassBonby', {
-                    player: player.name, target: target.name, char: prevCharName
-                }, { theme: 'danger', charType: 'bonby', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-            }
-        }
-
-        if (sessionId !== gameSessionId) return;
-        if (gameState.bonbyOwnerIndex === player.index) {
-            await triggerBonbyMischief(player, sessionId);
-            if (sessionId !== gameSessionId) return;
-        }
-        await endTurn(sessionId);
-        return;
-    }
-
-    if (_isOnline() && !fromOnline) {
-        isPlayerInputReady = false;
-        updateHUD();
-        await pushOnlineAction('USE_CARD', { cardIdx, target: null });
-        return;
-    }
-
-    isPlayerInputReady = false;
-    player.cards.splice(cardIdx, 1);
-    updateHUD();
-
-    if (cid === 'rocket') {
-        sfx.fanfare(); sfx.boost(); triggerFlash(); triggerSpeedLines(false, 1900); cameraShake = 0.85; spawnConfettiBurst(player.pos, 85);
-        await showDialogueCutin('cardRocket', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? (_isOnlineBackground() ? 200 : 1600) : (player.isCpu ? 1500 : 1400) });
-    } else if (cid === 'linear') {
-        sfx.boost(); triggerSpeedLines(false, 1500);
-        await showDialogueCutin('cardLinear', { player: player.name }, { theme: 'speed', charType: 'guide', autoCloseMs: _isOnline() ? (_isOnlineBackground() ? 200 : 1400) : (player.isCpu ? 1300 : 1200) });
-    } else {
-        sfx.boost(); triggerSpeedLines(false, 1100);
-        showToast(`${def.icon} ${player.name} は「${def.name}（サイコロ${def.dice}個）」を使った！`, 6000);
-    }
-
-    if (sessionId !== gameSessionId) return;
-    await rollDiceAndMove(def.dice, sessionId, null, fromOnline);
-}
-
-async function executeFlight(player, targetAirport, sessionId = gameSessionId, fromOnline = false) {
-    if (sessionId !== gameSessionId) return;
-    if (_isOnline() && !fromOnline) {
-        isPlayerInputReady = false;
-        updateHUD();
-        await pushOnlineAction('FLIGHT', { airportCityId: targetAirport.cityId });
-        return;
-    }
-
-    isPlayerInputReady = false;
-    updateHUD();
-
-    player.money -= targetAirport.fare;
-    sfx.flight(); triggerSpeedLines(false, 1800); showFloatingMoney(-targetAirport.fare);
-    showToast(`✈️ ${player.name} が ${targetAirport.name} へ国際線フライト離陸！`, 6000);
-    updateHUD();
-
-    const originPos = player.pos;
-    const fromNode = nodes[originPos], toNode = nodes[targetAirport.nodeIndex];
-
-    if (!_isOnlineBackground()) {
-        if (player.kartObj) player.kartObj.group.visible = false;
-        flightJet3D.visible = true;
-
-        const dur = 1650, t0 = performance.now();
-        activeFlightState = { x: fromNode.x, y: LAYER_Y.KART, z: fromNode.z };
-
-        while (true) {
-            if (sessionId !== gameSessionId) { flightJet3D.visible = false; activeFlightState = null; return; }
-            const t = Math.min(1, (performance.now() - t0) / dur);
-            const x = fromNode.x + (toNode.x - fromNode.x) * t;
-            const z = fromNode.z + (toNode.z - fromNode.z) * t;
-            const y = LAYER_Y.KART + Math.sin(t * Math.PI) * 28;
-            flightJet3D.position.set(x, y, z);
-            flightJet3D.lookAt(toNode.x, LAYER_Y.KART + Math.sin(Math.min(1, t + 0.05) * Math.PI) * 28, toNode.z);
-            activeFlightState.x = x; activeFlightState.y = y; activeFlightState.z = z;
-            if (t >= 1 || _isOnlineBackground()) break;
-            await new Promise(r => {
-                let done = false;
-                const finish = () => { if (!done) { done = true; r(); } };
-                requestAnimationFrame(finish);
-                setTimeout(finish, 40);
-            });
-        }
-    }
-
-    flightJet3D.visible = false;
-    activeFlightState = null;
-    player.prevPos = -1;
-    player.pos = targetAirport.nodeIndex;
-    if (player.kartObj) player.kartObj.group.visible = true;
-    updateKartPositionsOnSameTile();
-    checkBorderCrossing(player, originPos, player.pos);
-    updateHUD();
-
-    await resolveArrival(player, sessionId, false);
-}
-
-/**
- * ==========================================
- * 4. CPU思考＆ターン終了（上期10月・下期3月決算対応）
- * ==========================================
- */
-async function runCpuTurn(player, sessionId) {
-    await sleep(600);
-    if (sessionId !== gameSessionId) return;
-    if (_isOnline() && !_canControl()) return;
-
-    const distToGoal = gameState.goalDistMap ? gameState.goalDistMap[player.pos] : 99;
-    const curNode = nodes[player.pos];
-    const others = gameState.players.filter(p => p.index !== player.index);
-    const vulnerableOthers = others.filter(p => !hasActiveNoah(p));
-
-    // 目的地到着カード：所持していれば最優先で発動して即ゴール
-    const goalWarpIdx = player.cards.indexOf('goalwarp');
-    if (goalWarpIdx >= 0) {
-        await useCard(player, goalWarpIdx, sessionId);
-        return;
-    }
-
-    // サイコロの目指定カード：目的地まで1〜10マスの射程内なら確定ゴールを狙う
-    const fixedIdx = player.cards.indexOf('fixeddice');
-    if (fixedIdx >= 0 && distToGoal >= 1 && distToGoal <= 10) {
-        const goalCity = cityMap[gameState.goalCityId];
-        const goalNodeIdx = goalCity ? goalCity.nodeIndex : -1;
-        if (goalNodeIdx >= 0) {
-            let exactRoll = null;
-            for (let n = 1; n <= 10; n++) {
-                if (findReachablePaths(player.pos, n, player.prevPos).has(goalNodeIdx)) {
-                    exactRoll = n;
-                    break;
-                }
-            }
-            const useProb = player.cpuLevel === 'strong' ? 1.0 : (player.cpuLevel === 'normal' ? 0.9 : 0.65);
-            if (exactRoll !== null && Math.random() < useProb) {
-                await useCard(player, fixedIdx, sessionId, exactRoll);
-                return;
-            }
-        }
-    }
-
-    // 物件ECサイトカード：資金に余裕があり未所有物件が残っていれば発動
-    const ecShopIdx = player.cards.indexOf('ecshop');
-    if (ecShopIdx >= 0 && hasAnyAvailableProperty()) {
-        const minCash = player.cpuLevel === 'strong' ? 4000 : (player.cpuLevel === 'normal' ? 5000 : 7000);
-        const useChance = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.65 : 0.40);
-        if (player.money >= minCash && Math.random() < useChance) {
-            await useCard(player, ecShopIdx, sessionId);
-            return;
-        }
-    }
-
-    if (player.cards.length > 0 && others.length > 0) {
-        // YKカード：防御されていない他プレイヤーを含め自分が1位でない時に発動
-        const ykIdx = player.cards.indexOf('yk');
-        if (ykIdx >= 0 && vulnerableOthers.length > 0) {
-            const myAssets = calcPlayerAssets(player.index);
-            const maxOtherAssets = Math.max(...vulnerableOthers.map(o => calcPlayerAssets(o.index)));
-            if (myAssets < maxOtherAssets) {
-                await useCard(player, ykIdx, sessionId);
-                return;
-            }
-        }
-
-        // なすりつけカード（ノア所持者は避ける）
-        const passIdx = player.cards.indexOf('passbonby');
-        if (passIdx >= 0 && gameState.bonbyOwnerIndex === player.index && vulnerableOthers.length > 0) {
-            if (Math.random() < (player.cpuLevel === 'weak' ? 0.6 : 0.95)) {
-                const target = [...vulnerableOthers].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
-                await useCard(player, passIdx, sessionId, target.index);
-                return;
-            }
-        }
-
-        // 物件強奪カード：ノア未所持で最も高額な物件を持つ他プレイヤーを狙う
-        const propStealIdx = player.cards.indexOf('propsteal');
-        if (propStealIdx >= 0 && vulnerableOthers.length > 0) {
-            let bestTargetIdx = -1;
-            let bestPrice = -1;
-            vulnerableOthers.forEach(t => {
-                const tops = getTopPropertyCandidates(t.index);
-                if (tops.length > 0 && tops[0].item.price > bestPrice) {
-                    bestPrice = tops[0].item.price;
-                    bestTargetIdx = t.index;
-                }
-            });
-            const useChance = player.cpuLevel === 'strong' ? 0.9 : (player.cpuLevel === 'normal' ? 0.7 : 0.45);
-            if (bestTargetIdx >= 0 && Math.random() < useChance) {
-                await useCard(player, propStealIdx, sessionId, bestTargetIdx);
-                return;
-            }
-        }
-
-        // カード強奪カード（ノア所持者からはノア自体のみ狙う）
-        const cardStealIdx = player.cards.indexOf('cardsteal');
-        if (cardStealIdx >= 0) {
-            const priority = {
-                noah: 140, goalwarp: 130, yk: 120, rocket: 100, propsteal: 90, fixeddice: 88, ecshop: 86, linear: 85, steal: 80, cardsteal: 75, shinkansen: 70,
-                passbonby: gameState.bonbyOwnerIndex === player.index ? 95 : 40,
-                hiroshima: 60, bullet: 50, express: 35
-            };
-            let bestPick = null, bestVal = -1;
-            others.forEach(t => {
-                const protectedByNoah = hasActiveNoah(t);
-                t.cards.forEach((cid, cIdx) => {
-                    if (protectedByNoah && cid !== 'noah') return;
-                    const val = priority[cid] || 20;
-                    if (val > bestVal) { bestVal = val; bestPick = { targetIndex: t.index, cardIndex: cIdx }; }
-                });
-            });
-            const minVal = player.cpuLevel === 'strong' ? 60 : (player.cpuLevel === 'normal' ? 45 : 20);
-            const useChance = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.65 : 0.4);
-            if (bestPick && bestVal >= minVal && Math.random() < useChance) {
-                await useCard(player, cardStealIdx, sessionId, bestPick);
-                return;
-            }
-        }
-
-        // 現金強奪カード（ノア未所持者が対象）
-        const stealIdx = player.cards.indexOf('steal');
-        if (stealIdx >= 0 && vulnerableOthers.length > 0) {
-            const richest = [...vulnerableOthers].sort((a, b) => b.money - a.money)[0];
-            const threshold = player.cpuLevel === 'strong' ? 4000 : 2500;
-            const useChance = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.6 : 0.35);
-            if (richest && richest.money >= threshold && Math.random() < useChance) {
-                await useCard(player, stealIdx, sessionId, richest.index);
-                return;
-            }
-        }
-
-        // 広島異動カード（ノア未所持者が対象）
-        const hiroIdx = player.cards.indexOf('hiroshima');
-        if (hiroIdx >= 0 && gameState.goalDistMap && vulnerableOthers.length > 0) {
-            const hiroDist = gameState.goalDistMap[cityMap['hiroshima'].nodeIndex];
-            const closestRival = [...vulnerableOthers].sort((a, b) => gameState.goalDistMap[a.pos] - gameState.goalDistMap[b.pos])[0];
-            const rivalDist = closestRival ? gameState.goalDistMap[closestRival.pos] : 999;
-            const useChance = player.cpuLevel === 'strong' ? 0.8 : (player.cpuLevel === 'normal' ? 0.55 : 0.3);
-            if (closestRival && rivalDist < 14 && hiroDist > rivalDist + 8 && Math.random() < useChance) {
-                await useCard(player, hiroIdx, sessionId, closestRival.index);
-                return;
-            }
-        }
-    }
-
-    if (curNode.city && curNode.city.airport && player.cpuLevel !== 'weak' && distToGoal > 28) {
-        let bestAp = null, bestDist = distToGoal - 16;
-        airports.forEach(ap => {
-            if (ap.nodeIndex === player.pos || player.money < ap.fare + 2000) return;
-            const d = gameState.goalDistMap ? gameState.goalDistMap[ap.nodeIndex] : 999;
-            if (d < bestDist) { bestDist = d; bestAp = ap; }
-        });
-        if (bestAp) { await executeFlight(player, bestAp, sessionId); return; }
-    }
-
-    const moveCardIndices = player.cards
-        .map((cid, idx) => ({ cid, idx, def: CARD_DEFS[cid] }))
-        .filter(item => item.def && item.def.type === 'move' && !item.def.fixedDice && !item.def.goalWarp);
-
-    if (moveCardIndices.length > 0) {
-        const useProb = player.cpuLevel === 'strong' ? 0.85 : (player.cpuLevel === 'normal' ? 0.55 : 0.25);
-        if (distToGoal > 8 && Math.random() < useProb) {
-            let bestIdx = moveCardIndices[0].idx, bestScore = -999;
-            moveCardIndices.forEach(({ idx, def }) => {
-                const score = -Math.abs(distToGoal - def.dice * 5.5);
-                if (score > bestScore) { bestScore = score; bestIdx = idx; }
-            });
-            await useCard(player, bestIdx, sessionId);
-            return;
-        }
-    }
-
-    await rollDiceAndMove(1, sessionId);
-}
-
-function chooseCpuRoute(player, reachableMap, goalNodeIdx) {
-    const entries = Array.from(reachableMap.entries());
-    if (reachableMap.has(goalNodeIdx)) return reachableMap.get(goalNodeIdx);
-    if (player.cpuLevel === 'weak' && Math.random() < 0.45) {
-        return entries[Math.floor(Math.random() * entries.length)][1];
-    }
-
-    const bonbyWeight = player.cpuLevel === 'strong' ? 180 : (player.cpuLevel === 'normal' ? 100 : 35);
-    const kingMul = gameState.bonbyIsKing ? 1.4 : 1.0;
-
-    let bestPath = entries[0][1], bestScore = -1e9;
-    entries.forEach(([nodeIdx, path]) => {
-        let score = -(gameState.goalDistMap ? gameState.goalDistMap[nodeIdx] : 100) * 10;
-        const n = nodes[nodeIdx];
-        if (n.kind === 'blue') score += 4;
-        if (n.kind === 'green' || n.kind === 'yellow') score += 3;
-        if (n.kind === 'red') score -= 5;
-
-        // すれ違いによる憑依キャラ移動を事前シミュレーションしてルート評価
-        if (gameState.bonbyOwnerIndex >= 0 && gameState.players.length >= 2) {
-            let simOwner = gameState.bonbyOwnerIndex;
-            for (let s = 1; s < path.length; s++) {
-                const stepNode = path[s];
-                const othersHere = gameState.players.filter(p => p.index !== player.index && p.pos === stepNode);
-                if (othersHere.length === 0) continue;
-                if (simOwner === player.index) {
-                    const target = [...othersHere].sort((a, b) => calcPlayerAssets(b.index) - calcPlayerAssets(a.index))[0];
-                    if (!hasActiveNoah(target)) simOwner = target.index;
-                } else if (othersHere.some(p => p.index === simOwner)) {
-                    if (!hasActiveNoah(player)) simOwner = player.index;
-                }
-            }
-            if (gameState.bonbyOwnerIndex === player.index && simOwner !== player.index) {
-                score += bonbyWeight * kingMul;
-            } else if (gameState.bonbyOwnerIndex !== player.index && simOwner === player.index) {
-                score -= bonbyWeight * kingMul * 1.2;
-            }
-        }
-
-        if (player.cpuLevel === 'normal') score += (Math.random() - 0.5) * 14;
-        if (score > bestScore) { bestScore = score; bestPath = path; }
-    });
-    return bestPath;
-}
-
-async function endTurn(sessionId) {
-    if (sessionId !== gameSessionId || !gameState.running) return;
-    gameState.turnIndex++;
-
-    if (gameState.turnIndex >= gameState.players.length) {
-        gameState.turnIndex = 0;
-        if (gameState.month === 10) {
-            // 上期決算（10月終了時・50%支給）
-            const settleTimer = _isOnline()
-                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, _isOnlineBackground() ? 300 : 6000)
-                : null;
-            await openSettlementModal(false, false, 'first');
-            if (settleTimer) clearTimeout(settleTimer);
-            if (sessionId !== gameSessionId) return;
-            gameState.month = 11;
-        } else if (gameState.month === 3) {
-            // 下期決算（3月終了時・50%支給／最終年は総合優勝発表）
-            const isFinalYear = (gameState.year >= gameState.maxYears);
-            const settleTimer = (_isOnline() && !isFinalYear)
-                ? setTimeout(() => { if (pendingSettlementResolver) pendingSettlementResolver(); }, _isOnlineBackground() ? 300 : 6000)
-                : null;
-            await openSettlementModal(isFinalYear, false, 'second');
-            if (settleTimer) clearTimeout(settleTimer);
-            if (sessionId !== gameSessionId) return;
-            if (isFinalYear) { returnToTitle(); return; }
-            gameState.year++;
-            gameState.month = 4;
-        } else {
-            gameState.month = (gameState.month % 12) + 1;
-        }
-        cleanupExpiredNoahCards();
-    }
-
-    if (_isOnline()) {
-        if (typeof saveOnlineSnapshot === 'function') saveOnlineSnapshot();
-    } else {
-        saveGame();
-    }
-    updateHUD();
-    await _animSleep(320);
-    beginTurn(sessionId);
-}
-
-/**
- * ==========================================
- * 5. UIイベントバインド＆初期化エントリーポイント
- * ==========================================
- */
-function bindClick(id, handler) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener('click', handler);
-}
-
-function bindUIEvents() {
-    document.querySelectorAll('.year-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            sfx.click();
-            const y = Number(btn.dataset.years);
-            setupConfig.maxYears = y;
-            const lbl = document.getElementById('selected-years-label');
-            if (lbl) lbl.textContent = `${y}年決戦`;
-            document.querySelectorAll('.year-btn').forEach(b => {
-                const active = Number(b.dataset.years) === y;
-                b.className = `year-btn game-btn py-2 rounded-xl text-xs sm:text-sm font-black ${active ? 'bg-cyan-500 text-slate-950' : 'bg-slate-700 text-slate-200'}`;
-            });
-        });
-    });
-
-    document.querySelectorAll('.count-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            sfx.click();
-            const c = Number(btn.dataset.count);
-            setupConfig.playerCount = c;
-            document.querySelectorAll('.count-btn').forEach(b => {
-                const active = Number(b.dataset.count) === c;
-                b.className = `count-btn game-btn py-1.5 rounded-xl text-xs sm:text-sm font-black ${active ? 'bg-cyan-500 text-slate-950' : 'bg-slate-700 text-slate-200'}`;
-            });
-            renderSetupSlots();
-        });
-    });
-
-    bindClick('preset-solo', () => {
-        sfx.click();
-        setupConfig.slots.forEach((s, i) => {
-            s.isCpu = (i > 0);
-            s.name = s.isCpu ? getCpuFixedName(i) : (s.humanName || DEFAULT_NAMES[i]);
-        });
-        renderSetupSlots();
-    });
-    bindClick('preset-human', () => {
-        sfx.click();
-        setupConfig.slots.forEach((s, i) => {
-            s.isCpu = false;
-            s.name = s.humanName || DEFAULT_NAMES[i];
-        });
-        renderSetupSlots();
-    });
-    bindClick('preset-cpu', () => {
-        sfx.click();
-        setupConfig.slots.forEach((s, i) => {
-            s.isCpu = true;
-            s.name = getCpuFixedName(i);
-        });
-        renderSetupSlots();
-    });
-
-    bindClick('btn-start-new', startNewGame);
-    bindClick('btn-start-continue', continueSavedGame);
-    bindClick('btn-to-title', returnToTitle);
-
-    if (typeof buildDemoMenu === 'function') buildDemoMenu();
-    bindClick('btn-open-demo-modal', () => { ensureAudio(); sfx.click(); const m = document.getElementById('demo-modal'); if (m) m.classList.remove('hidden'); });
-    bindClick('btn-demo-modal-close', () => { sfx.click(); const m = document.getElementById('demo-modal'); if (m) m.classList.add('hidden'); });
-
-    const camBtn = document.getElementById('btn-camera-mode');
-    const updateCamLabel = () => {
-        if (!camBtn) return;
-        camBtn.textContent = cameraMode === 'follow' ? '🎥 追跡カメラ' : (cameraMode === 'wide' ? '🔭 引きカメラ' : '🗺️ 全体俯瞰');
-    };
-    bindClick('btn-camera-mode', () => {
-        sfx.click();
-        cameraMode = cameraMode === 'follow' ? 'wide' : (cameraMode === 'wide' ? 'overview' : 'follow');
-        zoomFactor = 1.0;
-        updateCamLabel();
-    });
-
-    bindClick('minimap-canvas', () => {
-        sfx.click();
-        cameraMode = (cameraMode === 'overview') ? 'wide' : 'overview';
-        zoomFactor = 1.0;
-        updateCamLabel();
-    });
-
-    bindClick('btn-zoom-out', () => { sfx.click(); zoomFactor = Math.min(3.2, zoomFactor * 1.2); });
-    bindClick('btn-zoom-in', () => { sfx.click(); zoomFactor = Math.max(0.45, zoomFactor * 0.82); });
-
-    bindClick('btn-bgm-toggle', (e) => {
-        ensureAudio(); bgmEnabled = !bgmEnabled;
-        if (bgmMasterGain && audioCtx) bgmMasterGain.gain.setTargetAtTime(bgmEnabled ? 0.16 : 0.0, audioCtx.currentTime, 0.05);
-        e.currentTarget.textContent = bgmEnabled ? '🎵 BGM ON' : '🔇 BGM OFF';
-    });
-    bindClick('btn-se-toggle', (e) => {
-        ensureAudio(); seEnabled = !seEnabled;
-        if (seMasterGain && audioCtx) seMasterGain.gain.setTargetAtTime(seEnabled ? 0.28 : 0.0, audioCtx.currentTime, 0.05);
-        e.currentTarget.textContent = seEnabled ? '🔊 SE ON' : '🔇 SE OFF';
-    });
-
-    bindClick('btn-roll-dice', () => {
-        if (!isPlayerInputReady) return;
-        sfx.click();
-        rollDiceAndMove(1, gameSessionId);
-    });
-
-    bindClick('btn-open-cards', () => {
-        if (!isPlayerInputReady) return;
-        sfx.click();
-        const player = gameState.players[gameState.turnIndex];
-        const modal = document.getElementById('card-modal');
-        const titleEl = modal.querySelector('h3');
-        if (titleEl) titleEl.textContent = '🎴 所持カード一覧（最大8枚）';
-
-        const list = document.getElementById('card-list');
-        list.innerHTML = '';
-        const othersHaveCards = gameState.players.some(p => p.index !== player.index && p.cards.length > 0);
-        const othersHaveProps = gameState.players.some(p => p.index !== player.index && getTopPropertyCandidates(p.index).length > 0);
-        const anyAvailProp = hasAnyAvailableProperty();
-
-        if (player.cards.length === 0) {
-            list.innerHTML = '<div class="text-center text-slate-400 text-sm py-6">現在所持しているカードはありません。<br>白マスに止まると必ずカードが手に入ります！</div>';
-        } else {
-            player.cards.forEach((cid, idx) => {
-                const def = CARD_DEFS[cid];
-                if (!def) return;
-                let canUse = true, disableReason = '';
-                const isPassive = !!def.passive;
-                const isShop = !!(def.ecShop || def.type === 'shop');
-
-                if (isPassive) {
-                    canUse = false;
-                    disableReason = `※所持中自動発動（${getNoahUntilLabel(player)}まで有効）`;
-                } else if (isShop && !anyAvailProp) {
-                    canUse = false;
-                    disableReason = '※購入できる未所有物件がありません';
-                } else if (cid === 'passbonby' && gameState.bonbyOwnerIndex !== player.index) {
-                    canUse = false; disableReason = `※${CHAR_NAMES.bonby}・${CHAR_NAMES.king}憑依中のみ使用可`;
-                } else if (cid === 'cardsteal' && !othersHaveCards) {
-                    canUse = false; disableReason = '※カードを持つ他プレイヤーが必要';
-                } else if (cid === 'propsteal' && !othersHaveProps) {
-                    canUse = false; disableReason = '※物件を持つ他プレイヤーが必要';
-                } else if ((cid === 'steal' || cid === 'passbonby' || cid === 'propsteal' || cid === 'yk') && gameState.players.length < 2) {
-                    canUse = false; disableReason = '※他プレイヤーが必要';
-                }
-
-                const isAttack = (def.type === 'attack');
-                const badgeCls = isPassive
-                    ? 'bg-sky-400/25 text-sky-200 border border-sky-300/60'
-                    : (isShop
-                        ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-300/60'
-                        : (isAttack
-                            ? 'bg-rose-500/30 text-rose-300 border border-rose-400/50'
-                            : (def.goalWarp ? 'bg-amber-400/25 text-amber-200 border border-amber-300/60' : 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/50')));
-                const badgeTxt = isPassive ? '自動防御' : (isShop ? 'ECショップ' : (isAttack ? '妨害・特殊' : (def.goalWarp ? '激レア移動' : '移動系')));
-
-                const row = document.createElement('div');
-                row.className = 'bg-slate-800 border border-slate-700 rounded-2xl p-3 flex items-center justify-between gap-2';
-                row.innerHTML = `
-                    <div>
-                        <div class="flex items-center gap-1.5 font-black text-sm text-white">
-                            <span>${def.icon} ${def.name}</span>
-                            <span class="px-1.5 py-0.5 rounded-md text-[10px] font-black ${badgeCls}">${badgeTxt}</span>
-                        </div>
-                        <div class="text-xs text-slate-300 mt-0.5">${def.desc}</div>
-                        ${disableReason ? `<div class="text-[11px] font-bold ${isPassive ? 'text-sky-300' : 'text-amber-300'} mt-0.5">${disableReason}</div>` : ''}
-                    </div>
-                `;
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.disabled = !canUse;
-                btn.className = `game-btn px-3.5 py-1.5 rounded-xl font-black text-xs shrink-0 ${isPassive ? 'bg-sky-500/40 text-sky-100' : (isShop ? 'bg-emerald-400 text-slate-950' : (isAttack ? 'bg-rose-500 text-white' : (def.goalWarp ? 'bg-amber-400 text-slate-950' : 'bg-cyan-400 text-slate-950')))}`;
-                btn.textContent = isPassive ? '発動中' : '使う';
-                btn.onclick = () => { modal.classList.add('hidden'); useCard(player, idx, gameSessionId); };
-                row.appendChild(btn);
-                list.appendChild(row);
-            });
-        }
-        modal.classList.remove('hidden');
-    });
-
-    bindClick('btn-card-close', () => { sfx.click(); document.getElementById('card-modal').classList.add('hidden'); });
-    bindClick('btn-target-cancel', () => { sfx.click(); if (pendingTargetResolver) pendingTargetResolver(null); });
-
-    bindClick('btn-open-flight', () => {
-        if (!isPlayerInputReady) return;
-        sfx.click();
-        const player = gameState.players[gameState.turnIndex];
-        const curAp = nodes[player.pos].city ? nodes[player.pos].city.airport : null;
-        if (!curAp) return;
-
-        document.getElementById('flight-origin-title').textContent = `✈️ ${curAp.name} (${curAp.code})`;
-        const list = document.getElementById('flight-list');
-        list.innerHTML = '';
-
-        airports.forEach(ap => {
-            if (ap.nodeIndex === player.pos) return;
-            const dist = gameState.goalDistMap ? gameState.goalDistMap[ap.nodeIndex] : '--';
-            const row = document.createElement('div');
-            row.className = 'bg-slate-800 border border-slate-700 rounded-2xl p-3 flex items-center justify-between gap-2';
-            row.innerHTML = `
-                <div>
-                    <div class="font-black text-sm text-white">${ap.country} ${ap.name} (${ap.code})</div>
-                    <div class="text-xs text-slate-300">運賃: <span class="text-amber-300 font-bold">${formatMoney(ap.fare)}</span> ／ 目的地まで残 ${dist}マス</div>
-                </div>
-            `;
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.disabled = player.money < ap.fare;
-            btn.className = 'game-btn px-3.5 py-1.5 rounded-xl bg-fuchsia-400 text-slate-950 font-black text-xs shrink-0';
-            btn.textContent = '搭乗';
-            btn.onclick = () => {
-                document.getElementById('flight-modal').classList.add('hidden');
-                executeFlight(player, ap, gameSessionId);
-            };
-            row.appendChild(btn);
-            list.appendChild(row);
-        });
-        document.getElementById('flight-modal').classList.remove('hidden');
-    });
-
-    bindClick('btn-flight-close', () => { sfx.click(); document.getElementById('flight-modal').classList.add('hidden'); });
-    bindClick('btn-prop-close', () => { sfx.click(); if (pendingPropResolver) pendingPropResolver(); });
-    bindClick('btn-cutin-close', () => { sfx.click(); if (pendingCutinResolver) pendingCutinResolver(); });
-    bindClick('btn-settlement-close', () => { sfx.click(); if (pendingSettlementResolver) pendingSettlementResolver(); });
-}
-
-window.onload = function () {
-    try {
-        buildWorldGraph();
-        initThree();
-        initHudLayout();
-        updateBonby3DAppearance(false);
-        renderSetupSlots();
-        refreshSaveInfoUI();
-        bindUIEvents();
-        if (typeof bindOnlineEvents === 'function') bindOnlineEvents();
-        animate();
-    } catch (err) {
-        console.error('Initialization error:', err);
-        const fallback = document.createElement('div');
-        fallback.className = 'fixed inset-0 z-[500] flex items-center justify-center bg-slate-950 text-rose-400 p-6 text-center font-bold';
-        fallback.textContent = '3D描画の初期化でエラーが発生しました: ' + err.message;
-        document.body.appendChild(fallback);
+// 各種イベントのタイトル・説明文・吹き出し台詞
+const DIALOGUES = {
+    // 目的地到着（進行・決算キャラ：AKARI）
+    goalArrival: {
+        badge:  'GOAL ARRIVAL',
+        title:  '🏆 {city} 到着フィーバー!!',
+        desc:   '{player} が一番乗り！ 援助金 {money} を獲得!!',
+        speech: 'おめでとうございます！{city}一番乗りです！'
+    },
+    // 憑依
+    bonbyAttach: {
+        badge:  'NISHITARO WARNING',
+        title:  `🟡 ${CHAR_NAMES.bonby} 憑依!!`,
+        desc:   `目的地から一番遠かった {target} に${CHAR_NAMES.bonby}が取り憑いた！（半年後に${CHAR_NAMES.king}へ変身）`,
+        speech: 'わかってますよ！これからよろしく頼みますよ！'
+    },
+    // 半年経過：変身
+    yansonTransform: {
+        badge:  'YANSON AWAKENING',
+        title:  `🟣 ${CHAR_NAMES.king}へ変身!!`,
+        desc:   `憑依から半年が経過！ {player} の${CHAR_NAMES.bonby}が「${CHAR_NAMES.king}」へ変身し、イベント威力が2倍になった!!`,
+        speech: '二人三脚ですよ！！'
+    },
+    // すれ違いなすりつけ（憑依中のプレイヤーが他プレイヤーとすれ違い）
+    bonbyCrossPass: {
+        badge:  'PASSING TRANSFER',
+        title:  '💨 すれ違いなすりつけ!!',
+        desc:   '{player} が {target} とすれ違い、{char} をなすりつけた!!',
+        speech: 'わかってますよ！{target} の方が居心地よさそうですからね！'
+    },
+    // すれ違いもらい受け（非憑依プレイヤーが憑依中プレイヤーとすれ違い）
+    bonbyCrossReceive: {
+        badge:  'PASSING TRANSFER',
+        title:  '😱 すれ違いで憑依!!',
+        desc:   '{player} が {from} とすれ違い、{char} をもらい受けてしまった!!',
+        speech: 'わかってますよ！ちょうど {player} に乗り換えたかったんですよ！'
+    },
+    // ===== 憑依キャラ 10種イベント（各10%・台詞共通） =====
+    bonbyCash: {
+        badge:  'EVENT ・ 現金没収',
+        title:  '💸 {char}の現金没収!!',
+        desc:   '{char}に所持金の{rate}%（{money}）を横領された!!',
+        speech: 'わかってますよ！NTMに投資しておきました！'
+    },
+    bonbyCashZero: {
+        badge:  'EVENT ・ 現金没収',
+        title:  '💸 {char}の現金没収（不発）',
+        desc:   '{player} の所持金が0円以下だったため、横領を免れた！',
+        speech: 'わかってますよ！NTMに投資しておきました！'
+    },
+    bonbyCardLose: {
+        badge:  'EVENT ・ カード没収',
+        title:  '🎴 {char}のカード没収!!',
+        desc:   '{char}に「{card}」を紛失させられた!!',
+        speech: 'わかってますよ！カードはQAに譲渡しましたよ！'
+    },
+    bonbyCardLoseZero: {
+        badge:  'EVENT ・ カード没収',
+        title:  '🎴 {char}のカード没収（不発）',
+        desc:   '{player} はカードを持っていなかったため、何も失わなかった！',
+        speech: 'わかってますよ！カードはQAに譲渡しましたよ！'
+    },
+    bonbyPropLose: {
+        badge:  'EVENT ・ 物件没収',
+        title:  '🏢 {char}の物件没収!!',
+        desc:   '{char}に所有物件「{prop}」を勝手に譲渡されてしまった!!',
+        speech: 'わかってますよ！物件はSCOに譲渡しましたよ！'
+    },
+    bonbyPropLoseZero: {
+        badge:  'EVENT ・ 物件没収',
+        title:  '🏢 {char}の物件没収（不発）',
+        desc:   '{player} は所有物件がなかったため、何も失わなかった！',
+        speech: 'わかってますよ！物件はSCOに譲渡しましたよ！'
+    },
+    bonbyMoveFar: {
+        badge:  'EVENT ・ 強制遠回り',
+        title:  '🏃 {char}の強制ワープ!!',
+        desc:   '{char}によって目的地から遠いマス（残{dist}マス）へ飛ばされた!!',
+        speech: 'わかってますよ！ダイエットのための遠回りですよ！'
+    },
+    bonbyMoveNear: {
+        badge:  'EVENT ・ 奇跡の追いつき',
+        title:  '✨ {char}のナイスワープ!!',
+        desc:   '目的地に一番近い {target} と同じマスへ一気に移動した!!',
+        speech: 'わかってますよ！たまには私もできるんですよ！'
+    },
+    bonbyMoveNearSelf: {
+        badge:  'EVENT ・ 奇跡の追いつき',
+        title:  '✨ {char}のナイスワープ（不発）',
+        desc:   'すでに {player} が目的地に一番近かったため、その場に留まった！',
+        speech: 'わかってますよ！たまには私もできるんですよ！'
+    },
+    bonbyTalk1: {
+        badge:  'COMMENT EVENT',
+        title:  '💬 {char}のひとこと',
+        desc:   '{char}が何か言っている。（特に何も起きなかった）',
+        speech: '切手は全部80円じゃないんですか!?'
+    },
+    bonbyTalk2: {
+        badge:  'COMMENT EVENT',
+        title:  '💬 {char}のひとこと',
+        desc:   '{char}が何か言っている。（特に何も起きなかった）',
+        speech: 'ムーミン谷から来てるんじゃないんですよ！'
+    },
+    bonbyTalk3: {
+        badge:  'COMMENT EVENT',
+        title:  '💬 {char}のひとこと',
+        desc:   '{char}が何か言っている。（特に何も起きなかった）',
+        speech: '。。。。寝てませんよ！！'
+    },
+    bonbyTalk4: {
+        badge:  'COMMENT EVENT',
+        title:  '💬 {char}のひとこと',
+        desc:   '{char}が何か言っている。（特に何も起きなかった）',
+        speech: '賃貸の方がいいでしょ!?'
+    },
+    bonbyCardSteal: {
+        badge:  'EVENT ・ カード奪取',
+        title:  '🃏 {char}のカード奪取!!',
+        desc:   '1位の {target} から「{card}」を奪い取って手に入れた!!',
+        speech: 'わかってますよ！カードはいるんですよ！'
+    },
+    bonbyCardStealFail: {
+        badge:  'EVENT ・ カード奪取',
+        title:  '🃏 {char}のカード奪取（不発）',
+        desc:   '奪える相手やカードがなかったため、不発に終わった！',
+        speech: 'わかってますよ！カードはいるんですよ！'
+    },
+    // 都市独占（進行・決算キャラ：AKARI）
+    cityMonopoly: {
+        badge:  'CITY MONOPOLY ×2',
+        title:  '👑 {city} 都市独占!!',
+        desc:   '{player} が {city} の全物件を買い占めた！ 収益が2倍になる!!',
+        speech: '{city}の都市独占、おめでとうございます！'
+    },
+    // ===== 濃いオレンジマス（ランダムイベント5種 各20%） =====
+    eventMatiaSeason: {
+        badge:  'MATIA EVENT ・ 季節の感想',
+        title:  '🐱 季節の感想',
+        desc:   `${CHAR_NAMES.matia}がのんびりつぶやいた。（特に何も起きなかった）`,
+        speech: '寒いか熱いかわからんでぇ'
+    },
+    eventMatiaProverb: {
+        badge:  'MATIA EVENT ・ 格言',
+        title:  `🐱 ${CHAR_NAMES.matia}の格言`,
+        desc:   `${CHAR_NAMES.matia}がしみじみと語った。（特に何も起きなかった）`,
+        speech: 'つまずいたって いいじゃないか にんげんだもの'
+    },
+    eventMatiaMeow: {
+        badge:  'MATIA EVENT ・ 鳴き声',
+        title:  '🐱 謎の鳴き声',
+        desc:   `${CHAR_NAMES.matia}が元気に鳴いた。（特に何も起きなかった）`,
+        speech: 'にににににーにににににー'
+    },
+    eventMatiaTax: {
+        badge:  'MATIA EVENT ・ 追徴課税',
+        title:  '💸 追徴課税!!',
+        desc:   `${CHAR_NAMES.matia}に所持金の25%（{money}）を徴収された!!`,
+        speech: 'このゲームに税金がないと思ったら大間違いやでぇ！！'
+    },
+    eventMatiaTaxZero: {
+        badge:  'MATIA EVENT ・ 追徴課税',
+        title:  '💸 追徴課税（免除）',
+        desc:   '{player} の所持金が0円以下だったため、徴収を免れた！',
+        speech: 'このゲームに税金がないと思ったら大間違いやでぇ！！'
+    },
+    eventMatiaAllowance: {
+        badge:  'MATIA EVENT ・ へそくり',
+        title:  `💰 ${CHAR_NAMES.matia}のへそくり!!`,
+        desc:   `${CHAR_NAMES.matia}から {money} をもらった!!`,
+        speech: '施しやでぇ'
+    },
+    // ===== カードイベント =====
+    cardGoalWarp: {
+        badge:  'ANGEL BLESSING ・ GOAL WARP',
+        title:  `${CARD_DEFS.goalwarp.icon} ${CARD_DEFS.goalwarp.name}発動!!`,
+        desc:   `聖なる光が {player} を包み、目的地「{city}」へ一気にワープした!!`,
+        speech: '努力している者に光あれ！'
+    },
+    cardHiroshimaSelf: {
+        badge:  'HIROSHIMA TRANSFER',
+        title:  `${CARD_DEFS.hiroshima.icon} ${CARD_DEFS.hiroshima.name}発動!!`,
+        desc:   '{player} は自ら辞令を出し、広島駅へ急行した!!',
+        speech: 'いざ広島へ直行〜っ!!'
+    },
+    cardHiroshimaOther: {
+        badge:  'HIROSHIMA TRANSFER',
+        title:  `${CARD_DEFS.hiroshima.icon} ${CARD_DEFS.hiroshima.name}発動!!`,
+        desc:   '{player} の辞令により、{target} は広島駅へ強制異動させられた!!',
+        speech: 'ええっ!? いきなり広島異動〜!?'
+    },
+    cardStealSuccess: {
+        badge:  'CASH HEIST 25%',
+        title:  `${CARD_DEFS.steal.icon} ${CARD_DEFS.steal.name}発動!!`,
+        desc:   '{player} が {target} の現金25%（{money}）を奪い取った!!',
+        speech: '{target}さんの現金 {money} を拝借しましたよ！'
+    },
+    cardStealFail: {
+        badge:  'CASH HEIST',
+        title:  `${CARD_DEFS.steal.icon} ${CARD_DEFS.steal.name}不発…`,
+        desc:   '{target} の現金が0円以下だったため、何も奪えなかった！',
+        speech: 'うわーん！そもそもお金がないよ〜！'
+    },
+    cardStealCard: {
+        badge:  'CARD HEIST',
+        title:  `${CARD_DEFS.cardsteal.icon} ${CARD_DEFS.cardsteal.name}発動!!`,
+        desc:   '{player} が {target} から「{card}」を奪い取った!!',
+        speech: '{target}さんの『{card}』を拝借しましたよ！'
+    },
+    cardPropSteal: {
+        badge:  'PROPERTY HEIST',
+        title:  `${CARD_DEFS.propsteal.icon} ${CARD_DEFS.propsteal.name}発動!!`,
+        desc:   '{player} が {target} の最高額物件「{prop}（{city}・{money}）」を無償で強奪した!!',
+        speech: '{target}さんの『{prop}』をいただきますね！'
+    },
+    cardPassBonby: {
+        badge:  'TRANSFER EVENT',
+        title:  `${CARD_DEFS.passbonby.icon} ${CARD_DEFS.passbonby.name}発動!!`,
+        desc:   `{player} が {target} に {char} を強制なすりつけ!!（${CHAR_NAMES.bonby}・0ヶ月へリセット）`,
+        speech: 'わかってますよ！{target} に移りますよ！'
+    },
+    cardYK: {
+        badge:  'THE VOID ・ YK CARD',
+        title:  `${CARD_DEFS.yk.icon} ${CARD_DEFS.yk.name}発動!!`,
+        desc:   `${CHAR_NAMES.homunculus}が降臨！ {player} 以外の全員の所持金・カード・物件、そして${CHAR_NAMES.bonby}・${CHAR_NAMES.king}がすべて無に帰した!!`,
+        speech: '持っていけすべてを！！'
+    },
+    cardRocket: {
+        badge:  'ROCKET LAUNCH',
+        title:  `${CARD_DEFS.rocket.icon} ${CARD_DEFS.rocket.name}発射!!`,
+        desc:   '{player} がサイコロ10個でアジア大陸をぶっ飛ばす!!',
+        speech: '大気圏突破〜ッ！発射進行!!'
+    },
+    cardLinear: {
+        badge:  'LINEAR EXPRESS',
+        title:  `${CARD_DEFS.linear.icon} ${CARD_DEFS.linear.name}発動!!`,
+        desc:   '{player} がサイコロ5個で超電導マッハ疾走!!',
+        speech: '時速500キロ突破〜ッ!!'
+    },
+    // ===== 影1〜影4 突発イベント（サイコロ到着時 1/80・各25%） =====
+    kage1: {
+        badge:  'SHADOW ENCOUNTER',
+        title:  `👤 ${CHAR_NAMES.kage1} 出現!!`,
+        desc:   `${CHAR_NAMES.kage1}に遭遇！ {player} は鹿児島駅へ強制的に飛ばされてしまった!!`,
+        speech: '(怪談ライブに強制同行)'
+    },
+    kage2: {
+        badge:  'SHADOW ENCOUNTER',
+        title:  `👤 ${CHAR_NAMES.kage2} 出現!!`,
+        desc:   `${CHAR_NAMES.kage2}に遭遇！ {player} は次のターンから3回休みになってしまった!!`,
+        speech: '(3時間に渡る恋愛話を聞かされた)'
+    },
+    kage3: {
+        badge:  'SHADOW ENCOUNTER',
+        title:  `👤 ${CHAR_NAMES.kage3} 出現!!`,
+        desc:   `${CHAR_NAMES.kage3}に遭遇！ {player} は {money} を没収されてしまった!!`,
+        speech: '(煙草に火をつけてくる)'
+    },
+    kage4: {
+        badge:  'SHADOW ENCOUNTER',
+        title:  `👤 ${CHAR_NAMES.kage4} 出現!!`,
+        desc:   `${CHAR_NAMES.kage4}に遭遇！ {player} は所持していたすべてのカード（{count}枚）を没収されてしまった!!`,
+        speech: '(旦那の車でドライブ)'
+    },
+    kage4Zero: {
+        badge:  'SHADOW ENCOUNTER',
+        title:  `👤 ${CHAR_NAMES.kage4} 出現（不発）`,
+        desc:   `${CHAR_NAMES.kage4}に遭遇したが、{player} はカードを1枚も持っていなかったため何も失わなかった！`,
+        speech: '(旦那の車で強制ドライブ)'
+    },
+    // ===== 新突発イベント3種（子供の天使 1/100・ギャンブルマン 1/80・ジジ 1/100） =====
+    eventAngel: {
+        badge:  '8-BIT MIRACLE ・ 1/100',
+        title:  `👼 ${CHAR_NAMES.angel} 降臨!!`,
+        desc:   `${CHAR_NAMES.angel}がラッパを吹いて現れた！ {player} は「${CARD_DEFS.goalwarp.icon} ${CARD_DEFS.goalwarp.name}」を授かった!!`,
+        speech: '努力している者に光あれ！'
+    },
+    eventGambleEven: {
+        badge:  'INVESTMENT ROULETTE ・ 偶数大当たり!',
+        title:  `🎰 ${CHAR_NAMES.gambleman} 出現!!（出目:{roll} 偶数）`,
+        desc:   `ルーレットは偶数【{roll}】!! 投資大成功で {player} の所持金が2倍（+{money}）になった!!`,
+        speech: '人生は投資だぜ！！'
+    },
+    eventGambleOdd: {
+        badge:  'INVESTMENT ROULETTE ・ 奇数暴落…',
+        title:  `🎰 ${CHAR_NAMES.gambleman} 出現!!（出目:{roll} 奇数）`,
+        desc:   `ルーレットは奇数【{roll}】… 投資失敗で {player} の所持金が半分（-{money}）になってしまった!!`,
+        speech: '人生は投資だぜ！！'
+    },
+    eventGambleZero: {
+        badge:  'INVESTMENT ROULETTE ・ 元手なし',
+        title:  `🎰 ${CHAR_NAMES.gambleman} 出現（不発）`,
+        desc:   `{player} の所持金が0円以下だったため投資できず、${CHAR_NAMES.gambleman}は去っていった！`,
+        speech: '人生は投資だぜ！！'
+    },
+    eventJiji: {
+        badge:  'VAULT JACKPOT ・ 1/100',
+        title:  `🏦 ${CHAR_NAMES.jiji} 出現!!`,
+        desc:   `${CHAR_NAMES.jiji}の巨大金庫が開いた！ {player} はなんと {money} を贈呈された!!`,
+        speech: 'なんで俺が出さな、あかんねん！'
+    },
+    // ===== NoaH（イベントマス 1/60：ノアの箱船カード取得＆妨害無効化発動） =====
+    eventNoahGet: {
+        badge:  'DIVINE ARK ・ 1/60',
+        title:  `⛵ ${CHAR_NAMES.noah} 降臨!!`,
+        desc:   `${CHAR_NAMES.noah}が祝福のラッパを吹いた！ {player} は「${CARD_DEFS.noah.icon} ${CARD_DEFS.noah.name}」を授かった!!（{until}まで有効）`,
+        speech: 'すべての攻撃を跳ね返す！'
+    },
+    noahBlock: {
+        badge:  'DIVINE BARRIER ・ NOAH',
+        title:  `⛵ ${CARD_DEFS.noah.name} 発動!!`,
+        desc:   `${CHAR_NAMES.noah}の聖なる結界が「{effect}」を完全に跳ね返した!!（{until}まで有効）`,
+        speech: 'すべての攻撃を跳ね返す！'
+    },
+   // ===== フェレ（白マス 8%：物件ECサイトカード取得＆発動） =====
+    eventFereCardGet: {
+        badge:  'FERE DELIVERY ・ EC CARD',
+        title:  `🐾 ${CHAR_NAMES.fere} 登場!!`,
+        desc:   `${CHAR_NAMES.fere}が「${CARD_DEFS.ecshop.icon} ${CARD_DEFS.ecshop.name}」を {player} にプレゼントした!!`,
+        speech: '時代はネットショッピングだよ♠'
+    },
+    cardEcShop: {
+        badge:  'ONLINE PROPERTY EC',
+        title:  `${CARD_DEFS.ecshop.icon} ${CARD_DEFS.ecshop.name}発動!!`,
+        desc:   `${CHAR_NAMES.fere}が特設ECサイトを開いた！ {player} は全都市の物件を所持金に応じて購入できる!!`,
+        speech: '時代はネットショッピングだよ♠'
     }
 };
+
+// 台詞テンプレート内の {key} を実際の文字に差し替える関数
+function formatText(template, vars = {}) {
+    return String(template).replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? vars[k] : `{${k}}`));
+}
+
+/**
+ * ==========================================
+ * 1. 国別ビジュアルテーマ＆国境演出設定（一目で国を判別する工夫）
+ * ==========================================
+ */
+const COUNTRY_THEMES = {
+    japan_hokkaido: {
+        id: 'japan_hokkaido',
+        countryGroup: 'japan',
+        flag: '🇯🇵',
+        label: '🇯🇵 日本（北海道）',
+        shortName: 'HOKKAIDO',
+        accentHex: '#bae6fd',
+        landColor: 0x264362,
+        landEmissive: 0x10253f,
+        coastColor: 0xe0f2fe,
+        railColor: 0xe0f2fe,
+        railEmissive: 0x38bdf8,
+        fogColor: 0x07182e,
+        particleType: 'snow',
+        particleColor: 0xf0f9ff,
+        minimapFill: 'rgba(125, 211, 252, 0.50)',
+        minimapStroke: '#e0f2fe',
+        welcomeMsg: '❄️ 北海道エリアに入りました！'
+    },
+    japan: {
+        id: 'japan',
+        countryGroup: 'japan',
+        flag: '🇯🇵',
+        label: '🇯🇵 日本',
+        shortName: 'JAPAN',
+        accentHex: '#f9a8d4',
+        landColor: 0x1b2b4a,
+        landEmissive: 0x0d1730,
+        coastColor: 0xf472b6,
+        railColor: 0xe0f2fe,
+        railEmissive: 0x0ea5e9,
+        fogColor: 0x040b1d,
+        particleType: 'sakura',
+        particleColor: 0xf9a8d4,
+        minimapFill: 'rgba(59, 130, 246, 0.48)',
+        minimapStroke: '#f472b6',
+        welcomeMsg: '🌸 日本に入国しました！'
+    },
+    japan_okinawa: {
+        id: 'japan_okinawa',
+        countryGroup: 'japan',
+        flag: '🇯🇵',
+        label: '🇯🇵 日本（沖縄）',
+        shortName: 'OKINAWA',
+        accentHex: '#2dd4bf',
+        landColor: 0x114954,
+        landEmissive: 0x082a33,
+        coastColor: 0x2dd4bf,
+        railColor: 0x99f6e4,
+        railEmissive: 0x14b8a6,
+        fogColor: 0x041b24,
+        particleType: 'firefly',
+        particleColor: 0x5eead4,
+        minimapFill: 'rgba(45, 212, 191, 0.50)',
+        minimapStroke: '#5eead4',
+        welcomeMsg: '🌺 沖縄リゾートエリアに到着！'
+    },
+    korea: {
+        id: 'korea',
+        countryGroup: 'korea',
+        flag: '🇰🇷',
+        label: '🇰🇷 韓国',
+        shortName: 'KOREA',
+        accentHex: '#60a5fa',
+        landColor: 0x1d2654,
+        landEmissive: 0x101438,
+        coastColor: 0x3b82f6,
+        coastColorAlt: 0xf43f5e,
+        railColor: 0xbfdbfe,
+        railEmissive: 0x2563eb,
+        fogColor: 0x060b24,
+        particleType: 'neon',
+        particleColor: 0x60a5fa,
+        minimapFill: 'rgba(99, 102, 241, 0.52)',
+        minimapStroke: '#60a5fa',
+        welcomeMsg: '🛂 韓国に入国しました！'
+    },
+    taiwan: {
+        id: 'taiwan',
+        countryGroup: 'taiwan',
+        flag: '🇹🇼',
+        label: '🇹🇼 台湾',
+        shortName: 'TAIWAN',
+        accentHex: '#fbbf24',
+        landColor: 0x13423f,
+        landEmissive: 0x092422,
+        coastColor: 0xfbbf24,
+        railColor: 0xfde68a,
+        railEmissive: 0xf59e0b,
+        fogColor: 0x061b1c,
+        particleType: 'firefly',
+        particleColor: 0xfbbf24,
+        minimapFill: 'rgba(20, 184, 166, 0.52)',
+        minimapStroke: '#fbbf24',
+        welcomeMsg: '🏮 台湾に入国しました！'
+    },
+    vietnam: {
+        id: 'vietnam',
+        countryGroup: 'vietnam',
+        flag: '🇻🇳',
+        label: '🇻🇳 ベトナム',
+        shortName: 'VIETNAM',
+        accentHex: '#4ade80',
+        landColor: 0x16422c,
+        landEmissive: 0x0a2417,
+        coastColor: 0x4ade80,
+        railColor: 0xbbf7d0,
+        railEmissive: 0x16a34a,
+        fogColor: 0x051a12,
+        particleType: 'firefly',
+        particleColor: 0x86efac,
+        minimapFill: 'rgba(34, 197, 94, 0.48)',
+        minimapStroke: '#4ade80',
+        welcomeMsg: '⭐ ベトナムに入国しました！'
+    },
+    malaysia: {
+        id: 'malaysia',
+        countryGroup: 'malaysia',
+        flag: '🇲🇾',
+        label: '🇲🇾 マレーシア',
+        shortName: 'MALAYSIA',
+        accentHex: '#facc15',
+        landColor: 0x264428,
+        landEmissive: 0x152714,
+        coastColor: 0xfacc15,
+        railColor: 0xfef08a,
+        railEmissive: 0xeab308,
+        fogColor: 0x0b1c10,
+        particleType: 'firefly',
+        particleColor: 0xfde047,
+        minimapFill: 'rgba(234, 179, 8, 0.45)',
+        minimapStroke: '#facc15',
+        welcomeMsg: '🌴 マレーシアに入国しました！'
+    },
+    singapore: {
+        id: 'singapore',
+        countryGroup: 'singapore',
+        flag: '🇸🇬',
+        label: '🇸🇬 シンガポール',
+        shortName: 'SINGAPORE',
+        accentHex: '#f472b6',
+        landColor: 0x334155,
+        landEmissive: 0x1e1b4b,
+        coastColor: 0xf43f5e,
+        railColor: 0xfbcfe8,
+        railEmissive: 0xec4899,
+        fogColor: 0x140a24,
+        particleType: 'neon',
+        particleColor: 0xf472b6,
+        minimapFill: 'rgba(244, 63, 94, 0.55)',
+        minimapStroke: '#f472b6',
+        welcomeMsg: '🦁 シンガポールに入国しました！'
+    },
+    india: {
+        id: 'india',
+        countryGroup: 'india',
+        flag: '🇮🇳',
+        label: '🇮🇳 インド',
+        shortName: 'INDIA',
+        accentHex: '#fb923c',
+        landColor: 0x4d2a1c,
+        landEmissive: 0x2b140c,
+        coastColor: 0xf97316,
+        railColor: 0xfed7aa,
+        railEmissive: 0xea580c,
+        fogColor: 0x1a0c16,
+        particleType: 'spice',
+        particleColor: 0xfdba74,
+        minimapFill: 'rgba(249, 115, 22, 0.52)',
+        minimapStroke: '#fb923c',
+        welcomeMsg: '🐘 インドに入国しました！'
+    }
+};
+
+// グリッド座標 (gx, gz) から現在エリアのテーマキーを判定
+function getCountryByGrid(gx, gz) {
+    if (gx <= -51 && gz >= 8 && gz <= 39) return 'india';
+    if (gx <= -43.5 && gx >= -56 && gz >= 40 && gz <= 51.6) return 'malaysia';
+    if (gx <= -43 && gx >= -55 && gz > 51.6) return 'singapore';
+    if (gx <= -29.5 && gx >= -42.5 && gz >= 40 && gz <= 52.5) return 'malaysia';
+    if (gx <= -34.2 && gx >= -51 && gz >= 19 && gz <= 39.8) return 'vietnam';
+    if (gx <= -20.5 && gx >= -34.2 && gz >= 14.5 && gz <= 27.5) return 'taiwan';
+    if (gx <= -25.5 && gx >= -38.5 && gz >= -10.5 && gz <= 13.5) return 'korea';
+    if (gx >= 21 && gz <= -26) return 'japan_hokkaido';
+    if (gx >= -20.5 && gx <= -12.5 && gz >= 14.5 && gz <= 22.5) return 'japan_okinawa';
+    if (gx >= -25.5 && gz <= 14.5) return 'japan';
+
+    let bestCity = CITIES[0];
+    let bestD = Infinity;
+    for (let i = 0; i < CITIES.length; i++) {
+        const d = (CITIES[i].gx - gx) ** 2 + (CITIES[i].gz - gz) ** 2;
+        if (d < bestD) { bestD = d; bestCity = CITIES[i]; }
+    }
+    if (!bestCity) return 'japan';
+    if (bestCity.country.includes('韓国')) return 'korea';
+    if (bestCity.country.includes('台湾')) return 'taiwan';
+    if (bestCity.country.includes('ベトナム')) return 'vietnam';
+    if (bestCity.country.includes('マレーシア')) return 'malaysia';
+    if (bestCity.country.includes('シンガポール')) return 'singapore';
+    if (bestCity.country.includes('インド')) return 'india';
+    if (bestCity.gz <= -28) return 'japan_hokkaido';
+    if (bestCity.id === 'naha') return 'japan_okinawa';
+    return 'japan';
+}
+
+// 3D入国ゲート（国境・主要海峡をまたぐ発光ボーダーアーチ）
+const BORDER_GATES = [
+    { gx: 24,   gz: -26.0, axis: 'z', label: '🇯🇵 北海道 ⇄ 本州',     color: 0xbae6fd },
+    { gx: -25,  gz: 4.0,   axis: 'x', label: '🇰🇷 韓国 ⇄ 🇯🇵 日本',   color: 0x60a5fa },
+    { gx: -25,  gz: 8.0,   axis: 'x', label: '🇰🇷 済州 ⇄ 🇯🇵 長崎',   color: 0x60a5fa },
+    { gx: -21,  gz: 17.0,  axis: 'x', label: '🇹🇼 台湾 ⇄ 🇯🇵 沖縄',   color: 0xfbbf24 },
+    { gx: -28,  gz: 14.0,  axis: 'z', label: '🇰🇷 韓国 ⇄ 🇹🇼 台湾',   color: 0xfbbf24 },
+    { gx: -34,  gz: 21.0,  axis: 'x', label: '🇻🇳 ベトナム ⇄ 🇹🇼 台湾', color: 0x4ade80 },
+    { gx: -34,  gz: 25.0,  axis: 'x', label: '🇻🇳 ベトナム ⇄ 🇹🇼 台湾', color: 0x4ade80 },
+    { gx: -46,  gz: 39.5,  axis: 'z', label: '🇻🇳 ベトナム ⇄ 🇲🇾 マレーシア', color: 0xfacc15 },
+    { gx: -36,  gz: 39.5,  axis: 'z', label: '🇻🇳 ベトナム ⇄ 🇲🇾 ボルネオ',   color: 0xfacc15 },
+    { gx: -46,  gz: 51.5,  axis: 'z', label: '🇲🇾 マレーシア ⇄ 🇸🇬 シンガポール', color: 0xf472b6 },
+    { gx: -50,  gz: 51.5,  axis: 'z', label: '🇲🇾 マレーシア ⇄ 🇸🇬 シンガポール', color: 0xf472b6 },
+    { gx: -50,  gz: 21.0,  axis: 'x', label: '🇮🇳 インド ⇄ 🇻🇳 ベトナム', color: 0xfb923c },
+    { gx: -54,  gz: 39.0,  axis: 'z', label: '🇮🇳 インド ⇄ 🇲🇾 マレーシア', color: 0xfb923c }
+];
+
+// 地面・海域に平置きする大型国名デカール（引きカメラ・全体俯瞰用）
+const COUNTRY_DECALS = [
+    { gx: 29.0,  gz: -39.5, title: 'HOKKAIDO',  sub: '🇯🇵 北海道',        color: '#bae6fd', w: 32, h: 10 },
+    { gx: 10.0,  gz: -17.0, title: 'JAPAN',     sub: '🇯🇵 日本列島',      color: '#f9a8d4', w: 42, h: 12 },
+    { gx: -16.5, gz: 23.2,  title: 'OKINAWA',   sub: '🇯🇵 沖縄',          color: '#2dd4bf', w: 26, h: 9  },
+    { gx: -32.0, gz: -12.0, title: 'KOREA',     sub: '🇰🇷 韓国',          color: '#60a5fa', w: 34, h: 11 },
+    { gx: -27.5, gz: 13.6,  title: 'TAIWAN',    sub: '🇹🇼 台湾',          color: '#fbbf24', w: 30, h: 10 },
+    { gx: -41.0, gz: 17.0,  title: 'VIETNAM',   sub: '🇻🇳 ベトナム',      color: '#4ade80', w: 36, h: 11 },
+    { gx: -50.0, gz: 38.6,  title: 'MALAYSIA',  sub: '🇲🇾 マレーシア',    color: '#facc15', w: 36, h: 11 },
+    { gx: -36.0, gz: 53.6,  title: 'BORNEO',    sub: '🇲🇾 東マレーシア',  color: '#facc15', w: 32, h: 10 },
+    { gx: -48.0, gz: 59.6,  title: 'SINGAPORE', sub: '🇸🇬 シンガポール',  color: '#f472b6', w: 34, h: 10 },
+    { gx: -61.5, gz: 6.5,   title: 'INDIA',     sub: '🇮🇳 インド大陸',    color: '#fb923c', w: 46, h: 13 }
+];
+
+/**
+ * ==========================================
+ * 2. 定数・高視認性6色・排出ウェイト・整数グリッド都市＆田の字ルート定義
+ * ==========================================
+ */
+const SAVE_KEY = 'nishitaro_dentetsu2_save_v1';
+
+const KART_COLORS = [
+    { id: 'red',     name: 'ネオンレッド',     hex: '#ff2e55', int: 0xff2e55, light: '#ff859d' },
+    { id: 'cyan',    name: 'サイバーシアン',   hex: '#00f0ff', int: 0x00f0ff, light: '#8af8ff' },
+    { id: 'yellow',  name: 'サンイエロー',     hex: '#ffe600', int: 0xffe600, light: '#fff380' },
+    { id: 'lime',    name: 'ネオンライム',     hex: '#39ff14', int: 0x39ff14, light: '#9eff8a' },
+    { id: 'magenta', name: 'ホットマゼンタ',   hex: '#ff2ef5', int: 0xff2ef5, light: '#ff96fa' },
+    { id: 'orange',  name: 'ブレイズオレンジ', hex: '#ff7b00', int: 0xff7b00, light: '#ffbc7a' }
+];
+
+// 白マス（カード取得）の排出ウェイト
+const YELLOW_CARD_WEIGHTS = [
+    { id: 'express',    w: 10 },
+    { id: 'bullet',     w: 8  },
+    { id: 'shinkansen', w: 7  },
+    { id: 'linear',     w: 7  },
+    { id: 'rocket',     w: 4  },
+    { id: 'fixeddice',  w: 8  },
+    { id: 'ecshop',     w: 8  },
+    { id: 'hiroshima',  w: 9  },
+    { id: 'steal',      w: 9  },
+    { id: 'cardsteal',  w: 9  },
+    { id: 'passbonby',  w: 9  },
+    { id: 'propsteal',  w: 10 },
+    { id: 'yk',         w: 0.8  }
+];
+
+const NICE_CARD_WEIGHTS = [
+    { id: 'shinkansen', w: 16 },
+    { id: 'linear',     w: 16 },
+    { id: 'rocket',     w: 12 },
+    { id: 'fixeddice',  w: 10 },
+    { id: 'steal',      w: 10 },
+    { id: 'cardsteal',  w: 10 },
+    { id: 'propsteal',  w: 10 },
+    { id: 'hiroshima',  w: 6  },
+    { id: 'passbonby',  w: 6  },
+    { id: 'yk',         w: 2  }
+];
+
+function pickWeightedCard(weights) {
+    const total = weights.reduce((s, item) => s + item.w, 0);
+    const rnd = (typeof gameRandom === 'function') ? gameRandom() : Math.random();
+    let r = rnd * total;
+    for (const item of weights) {
+        r -= item.w;
+        if (r <= 0) return item.id;
+    }
+    return weights[0].id;
+}
+
+// ==========================================
+// 整数グリッド (gx, gz) 都市データ（全85都市）
+// ==========================================
+const CITIES = [
+    // ===== 🇯🇵 北海道（2都市） =====
+    { id:'sapporo',    name:'札幌',         country:'🇯🇵 日本', gx:29,  gz:-32, props:['味噌ラーメン館','時計台データ棟','ジンギスカン農場','雪まつりドーム'] },
+    { id:'hakodate',   name:'函館',         country:'🇯🇵 日本', gx:24,  gz:-28, props:['イカ量子漁場','五稜郭タワー','函館夜景ロープ','赤レンガ倉庫街'] },
+
+    // ===== 🇯🇵 東北（6都市） =====
+    { id:'aomori',     name:'青森',         country:'🇯🇵 日本', gx:24,  gz:-24, props:['サイバーりんご園','ねぶたホログラム館','マグロ漁業基地','青函リニア基地'] },
+    { id:'akita',      name:'秋田',         country:'🇯🇵 日本', gx:20,  gz:-20, props:['きりたんぽ工房','なまはげVR館','秋田米バイオ農場','男鹿風力タワー'] },
+    { id:'morioka',    name:'盛岡',         country:'🇯🇵 日本', gx:30,  gz:-20, props:['わんこそば工場','南部鉄器ロボ工房','盛岡冷麺モール','八幡平発電所'] },
+    { id:'yamagata',   name:'山形',         country:'🇯🇵 日本', gx:20,  gz:-16, props:['さくらんぼドーム','蔵王レーザー温泉','米沢牛牧場','芋煮スタジアム'] },
+    { id:'sendai',     name:'仙台',         country:'🇯🇵 日本', gx:30,  gz:-16, props:['牛タン超高層ビル','ずんだスイーツ館','伊達サイバー城','杜の都テック園'] },
+    { id:'fukushima',  name:'福島',         country:'🇯🇵 日本', gx:24,  gz:-12, props:['桃バイオ果樹園','会津サイバー城','喜多方麺工房','磐梯リゾート'] },
+
+    // ===== 🇯🇵 関東（7都市） =====
+    { id:'maebashi',   name:'前橋',         country:'🇯🇵 日本', gx:20,  gz:-8,  props:['草津スパドーム','こんにゃく研究所','焼きまんじゅう店','上州風力発電'] },
+    { id:'utsunomiya', name:'宇都宮',       country:'🇯🇵 日本', gx:24,  gz:-8,  props:['ギョーザ自動工場','大谷石地下都市','日光レーザー社','LRT軌道本社'] },
+    { id:'mito',       name:'水戸',         country:'🇯🇵 日本', gx:30,  gz:-8,  props:['超伝導納豆工場','偕楽園バイオ園','あんこう料理館','大洗マリン基地'] },
+    { id:'saitama',    name:'さいたま',     country:'🇯🇵 日本', gx:24,  gz:-4,  props:['鉄道博物館3000','スーパーアリーナ','盆栽サイバー園','川越時空通り'] },
+    { id:'tokyo',      name:'東京',         country:'🇯🇵 日本', gx:24,  gz:0,   props:['ネオ東京タワー','秋葉原AI電脳街','渋谷スカイモール','銀座量子銀行'], airport:{ code:'HND', name:'羽田国際空港', fare:3500 } },
+    { id:'chiba',      name:'千葉',         country:'🇯🇵 日本', gx:30,  gz:0,   props:['落花生バイオ農園','幕張メッセ未来館','ネオテーマパーク','房総海底トンネル'] },
+    { id:'yokohama',   name:'横浜',         country:'🇯🇵 日本', gx:24,  gz:4,   props:['みなとみらい高層棟','中華街ネオン通り','シュウマイ工場','横浜宇宙港'] },
+
+    // ===== 🇯🇵 中部・北陸（9都市） =====
+    { id:'kanazawa',   name:'金沢',         country:'🇯🇵 日本', gx:8,   gz:-12, props:['金箔レーザー工房','兼六園ホログラム','のどぐろ寿司館','加賀友禅ラボ'] },
+    { id:'toyama',     name:'富山',         country:'🇯🇵 日本', gx:12,  gz:-12, props:['ほたるいか発光館','立山アルペン基地','富山バイオ製薬','ます寿司工房'] },
+    { id:'niigata',    name:'新潟',         country:'🇯🇵 日本', gx:16,  gz:-12, props:['コシヒカリ水耕塔','日本酒ナノ酒蔵','佐渡ゴールド鉱山','日本海LNG基地'] },
+    { id:'fukui',      name:'福井',         country:'🇯🇵 日本', gx:8,   gz:-8,  props:['恐竜サイバー博物館','越前ガニ養殖塔','鯖江スマート眼鏡','東尋坊観測塔'] },
+    { id:'nagano',     name:'長野',         country:'🇯🇵 日本', gx:16,  gz:-8,  props:['信州そばロボット','軽井沢天空別荘','善光寺光の回廊','精密時計工場'] },
+    { id:'gifu',       name:'岐阜',         country:'🇯🇵 日本', gx:12,  gz:-4,  props:['飛騨牛バイオ牧場','白川郷ドーム村','長良川鵜飼ホロ','岐阜城レーザー'] },
+    { id:'nagoya',     name:'名古屋',       country:'🇯🇵 日本', gx:12,  gz:0,   props:['金シャチ超高層城','味噌カツダイニング','未来モビリティ本社','ひつまぶし会館'] },
+    { id:'kofu',       name:'甲府',         country:'🇯🇵 日本', gx:20,  gz:0,   props:['シャインぶどう塔','甲州ワイン貯蔵庫','ほうとう食堂街','リニア実験線'] },
+    { id:'shizuoka',   name:'静岡',         country:'🇯🇵 日本', gx:20,  gz:4,   props:['富士茶葉ドーム','静岡ホビー工場','うなぎパイ工房','駿河湾深海基地'] },
+
+    // ===== 🇯🇵 近畿（7都市） =====
+    { id:'otsu',       name:'大津',         country:'🇯🇵 日本', gx:8,   gz:0,   props:['琵琶湖水上都市','近江牛レストラン','彦根サイバー城','比叡山ケーブル'] },
+    { id:'kyoto',      name:'京都',         country:'🇯🇵 日本', gx:4,   gz:0,   props:['金閣ホログラム殿','宇治抹茶ラボ','祇園ネオン茶屋','老舗ゲーム本社'] },
+    { id:'kobe',       name:'神戸',         country:'🇯🇵 日本', gx:0,   gz:0,   props:['神戸ビーフ館','異人館スカイテラス','洋菓子ナノ工房','神戸港メガドック'] },
+    { id:'osaka',      name:'大阪',         country:'🇯🇵 日本', gx:0,   gz:4,   props:['ネオ大阪城タワー','たこ焼き自動工場','道頓堀ホロ街','お笑いAI劇場'], airport:{ code:'KIX', name:'関西国際空港', fare:3500 } },
+    { id:'nara',       name:'奈良',         country:'🇯🇵 日本', gx:4,   gz:4,   props:['大仏ホログラム殿','鹿サイバー公園','柿の葉寿司工房','飛鳥歴史アーカイブ'] },
+    { id:'tsu',        name:'津',           country:'🇯🇵 日本', gx:12,  gz:4,   props:['松阪牛ファーム','鈴鹿サイバー回路','真珠養殖ドーム','伊勢えび漁港'] },
+    { id:'wakayama',   name:'和歌山',       country:'🇯🇵 日本', gx:0,   gz:8,   props:['有田みかんドーム','紀州梅干し工房','パンダ未来園','白浜マリンタワー'] },
+
+    // ===== 🇯🇵 中国（5都市） =====
+    { id:'tottori',    name:'鳥取',         country:'🇯🇵 日本', gx:-4,  gz:-4,  props:['砂丘ソーラー発電','二十世紀梨農園','松葉ガニ市場','宇宙探査テスト場'] },
+    { id:'matsue',     name:'松江',         country:'🇯🇵 日本', gx:-10, gz:-4,  props:['出雲量子縁結び殿','宍道湖しじみ館','石見銀山アーカイブ','松江城スカイ'] },
+    { id:'okayama',    name:'岡山',         country:'🇯🇵 日本', gx:-4,  gz:0,   props:['きびだんご本社','白桃バイオ温室','倉敷ネオン美観','瀬戸大橋管制塔'] },
+    { id:'hiroshima',  name:'広島',         country:'🇯🇵 日本', gx:-10, gz:0,   props:['お好み焼きタワー','宮島水上ホロ鳥居','牡蠣養殖ステーション','もみじ饅頭工場'] },
+    { id:'yamaguchi',  name:'山口',         country:'🇯🇵 日本', gx:-14, gz:0,   props:['下関ふぐダイニング','秋芳洞レーザー洞','瓦そばレストラン','関門リニア橋'] },
+
+    // ===== 🇯🇵 四国（4都市） =====
+    { id:'takamatsu',  name:'高松',         country:'🇯🇵 日本', gx:-4,  gz:4,   props:['讃岐うどん製麺塔','栗林サイバー庭園','骨付鳥ダイナー','瀬戸内アート島'] },
+    { id:'matsuyama',  name:'松山',         country:'🇯🇵 日本', gx:-10, gz:4,   props:['道後サイバー温泉','愛媛みかんタワー','鯛めし割烹ビル','松山城モノレール'] },
+    { id:'tokushima',  name:'徳島',         country:'🇯🇵 日本', gx:-4,  gz:8,   props:['阿波おどりVR劇場','鳴門渦潮発電所','すだちバイオ園','徳島ラーメン館'] },
+    { id:'kochi',      name:'高知',         country:'🇯🇵 日本', gx:-7,  gz:8,   props:['カツオたたき市場','桂浜マリンパーク','ゆずバイオ工場','日曜市モール'] },
+
+    // ===== 🇯🇵 九州・沖縄（8都市） =====
+    { id:'oita',       name:'大分',         country:'🇯🇵 日本', gx:-14, gz:4,   props:['別府地熱発電所','湯布院スカイ宿','とり天ファクトリー','関サバ養殖場'] },
+    { id:'fukuoka',    name:'福岡',         country:'🇯🇵 日本', gx:-18, gz:4,   props:['博多豚骨タワー','明太子ナノ工場','天神サイバー街','博多国際フェリー'] },
+    { id:'saga',       name:'佐賀',         country:'🇯🇵 日本', gx:-22, gz:4,   props:['有田焼3D工房','呼子イカセンター','佐賀牛ファーム','バルーン宇宙港'] },
+    { id:'miyazaki',   name:'宮崎',         country:'🇯🇵 日本', gx:-14, gz:8,   props:['太陽マンゴー温室','チキン南蛮本店','高千穂ホロ峡谷','宮崎宇宙ロケット'] },
+    { id:'kumamoto',   name:'熊本',         country:'🇯🇵 日本', gx:-18, gz:8,   props:['熊本城ネオ天守','阿蘇カルデラ発電','馬刺しダイニング','半導体メガ工場'] },
+    { id:'nagasaki',   name:'長崎',         country:'🇯🇵 日本', gx:-22, gz:8,   props:['カステラ自動工場','ちゃんぽん横丁','稲佐山光タワー','オランダ未来村'] },
+    { id:'kagoshima',  name:'鹿児島',       country:'🇯🇵 日本', gx:-18, gz:12,  props:['桜島マグマ発電','黒豚しゃぶタワー','さつま芋バイオ酒','種子島軌道基地'] },
+    { id:'naha',       name:'那覇',         country:'🇯🇵 日本', gx:-18, gz:17,  props:['首里城ホロ宮殿','美ら海アクアドーム','国際通りネオン街','琉球リゾート塔'] },
+
+    // ===== 🇰🇷 韓国（7都市） =====
+    { id:'incheon',    name:'仁川',         country:'🇰🇷 韓国', gx:-36, gz:-8,  props:['松島未来都市棟','チャイナタウンネオン','仁川メガ国際港','黄海ソーラー島'] },
+    { id:'seoul',      name:'ソウル',       country:'🇰🇷 韓国', gx:-32, gz:-8,  props:['Nソウルスカイ塔','江南サイバーモール','K-POPホロ劇場','半導体コア本社'], airport:{ code:'ICN', name:'仁川国際空港', fare:4000 } },
+    { id:'daejeon',    name:'大田',         country:'🇰🇷 韓国', gx:-32, gz:-4,  props:['大徳AI研究特区','科学エキスポタワー','聖心堂自動ベーカリー','KTX中枢ハブ'] },
+    { id:'daegu',      name:'大邱',         country:'🇰🇷 韓国', gx:-28, gz:0,   props:['83スカイタワー','ファッション電脳街','韓方バイオ薬膳館','チメク夜市ドーム'] },
+    { id:'gwangju',    name:'光州',         country:'🇰🇷 韓国', gx:-36, gz:4,   props:['アジア文化ホロ殿','光州ビエンナーレ館','ビビンバ自動厨房','EVモーター工場'] },
+    { id:'busan',      name:'釜山',         country:'🇰🇷 韓国', gx:-28, gz:4,   props:['海雲台超高層群','釜山メガコンテナ港','国際映画VR館','海鮮ネオン市場'] },
+    { id:'jeju',       name:'済州',         country:'🇰🇷 韓国', gx:-28, gz:8,   props:['漢拏山バイオ園','みかん温室タワー','黒豚グリル天空館','済州マリンリゾート'] },
+
+    // ===== 🇹🇼 台湾（6都市） =====
+    { id:'hsinchu',    name:'新竹',         country:'🇹🇼 台湾', gx:-28, gz:17,  props:['ナノ半導体メガ工場','新竹サイエンス公園','ビーフン自動工房','強風タービン塔'] },
+    { id:'taipei',     name:'台北',         country:'🇹🇼 台湾', gx:-24, gz:17,  props:['ネオ台北101','士林ネオン夜市','小籠包ロボ本店','AIチップ本社塔'], airport:{ code:'TPE', name:'桃園国際空港', fare:4200 } },
+    { id:'taichung',   name:'台中',         country:'🇹🇼 台湾', gx:-32, gz:21,  props:['タピオカ発祥タワー','逢甲サイバー夜市','国家歌劇院ホロ館','精密ロボット園'] },
+    { id:'hualien',    name:'花蓮',         country:'🇹🇼 台湾', gx:-24, gz:21,  props:['太魯閣クリスタル峡','大理石レーザー工房','太平洋ホエール港','花蓮もち工場'] },
+    { id:'tainan',     name:'台南',         country:'🇹🇼 台湾', gx:-32, gz:25,  props:['赤嵌楼ホログラム殿','担仔麺ネオン横丁','マンゴー農園ドーム','グリーンエネ特区'] },
+    { id:'kaohsiung',  name:'高雄',         country:'🇹🇼 台湾', gx:-28, gz:25,  props:['高雄85スカイ塔','愛河レーザー遊覧','南台湾メガ港湾','六合夜市ドーム'] },
+
+    // ===== 🇻🇳 ベトナム（7都市） =====
+    { id:'hanoi',      name:'ハノイ',       country:'🇻🇳 ベトナム', gx:-41, gz:21, props:['フォー自動工房','旧市街サイバー市場','ホアンキエム光湖','ベトナムIT特区'] },
+    { id:'haiphong',   name:'ハイフォン',   country:'🇻🇳 ベトナム', gx:-36, gz:21, props:['ハロン湾海上塔','北部メガコンテナ港','EVハイテク工場','カニ麺ネオン市場'] },
+    { id:'hue',        name:'フエ',         country:'🇻🇳 ベトナム', gx:-36, gz:25, props:['フエ王宮ホロ殿','ブンボー自動食堂','フォン川水上劇場','古都アーカイブ館'] },
+    { id:'danang',     name:'ダナン',       country:'🇻🇳 ベトナム', gx:-36, gz:29, props:['ドラゴン発光大橋','ミーケー未来ビーチ','バーナーヒルズ天空','ダナンソフトウェア塔'] },
+    { id:'hochiminh',  name:'ホーチミン',   country:'🇻🇳 ベトナム', gx:-41, gz:33, props:['ランドマーク81塔','サイゴンコーヒー館','ベンタイン電脳市場','東南アジア金融塔'], airport:{ code:'SGN', name:'タンソンニャット空港', fare:4800 } },
+    { id:'nhatrang',   name:'ニャチャン',   country:'🇻🇳 ベトナム', gx:-36, gz:33, props:['海中ケーブルタワー','南国マリンリゾート','ツバメの巣バイオ館','シーフード天空街'] },
+    { id:'cantho',     name:'カントー',     country:'🇻🇳 ベトナム', gx:-46, gz:37, props:['メコン水上ホロ市場','熱帯フルーツ水耕塔','ライスバイオ精米所','デルタ太陽光基地'] },
+
+    // ===== 🇲🇾 マレーシア（6都市：マレー半島5＋ボルネオ島1） =====
+    { id:'penang',       name:'ペナン',           country:'🇲🇾 マレーシア', gx:-54, gz:42, props:['ジョージタウン光街','ペナン巨大海峡橋','半導体ナノ特区','ラクサ自動屋台'] },
+    { id:'kotabharu',    name:'コタバル',         country:'🇲🇾 マレーシア', gx:-46, gz:42, props:['東海岸マリン基地','バティック工房館','中央市場ドーム','熱帯ココナッツ園'] },
+    { id:'kualalumpur',  name:'クアラルンプール', country:'🇲🇾 マレーシア', gx:-50, gz:46, props:['ペトロナス量子双塔','ブキッビンタン街','バトゥ洞窟ホロ殿','KL金融スカイ塔'], airport:{ code:'KUL', name:'クアラルンプール国際空港', fare:5000 } },
+    { id:'malacca',      name:'マラッカ',         country:'🇲🇾 マレーシア', gx:-54, gz:50, props:['オランダ広場ホロ','マラッカ海峡管制塔','ジョンカー夜市街','ニョニャ料理館'] },
+    { id:'johorbahru',   name:'ジョホールバル',   country:'🇲🇾 マレーシア', gx:-46, gz:50, props:['イスカンダル未来街','海峡リニア連絡橋','レゴサイバーパーク','南マレー物流港'] },
+    { id:'kotakinabalu', name:'コタキナバル',     country:'🇲🇾 マレーシア', gx:-36, gz:42, props:['キナバル天空観測所','水上モスク光殿','ボルネオ熱帯保護園','サンゴ礁リゾート塔'] },
+
+    // ===== 🇸🇬 シンガポール（1都市） =====
+    { id:'singapore',  name:'シンガポール', country:'🇸🇬 シンガポール', gx:-46, gz:53, props:['マリーナベイ天空塔','マーライオン量子園','ガーデンズ未来温室','セントーサ電脳島'], airport:{ code:'SIN', name:'チャンギ国際空港', fare:5200 } },
+
+    // ===== 🇮🇳 インド（10都市） =====
+    { id:'delhi',      name:'ニューデリー',   country:'🇮🇳 インド', gx:-64, gz:11, props:['デリークリスタル殿','スパイス量子研究所','インディアゲート塔','インドAI中枢塔'], airport:{ code:'DEL', name:'デリー国際空港', fare:5500 } },
+    { id:'jaipur',     name:'ジャイプル',     country:'🇮🇳 インド', gx:-69, gz:16, props:['ピンクシティホロ城','風の宮殿レーザー館','宝石ナノカット工房','ラジャスタン太陽塔'] },
+    { id:'agra',       name:'アグラ',         country:'🇮🇳 インド', gx:-59, gz:16, props:['ネオタージマハル殿','アグラ城サイバー塔','大理石アート館','ムガル宮廷食堂'] },
+    { id:'ahmedabad',  name:'アーメダバード', country:'🇮🇳 インド', gx:-69, gz:21, props:['GIFT金融超高層街','繊維ロボット工場','太陽熱メガ発電所','グジャラート製薬塔'] },
+    { id:'kolkata',    name:'コルカタ',       country:'🇮🇳 インド', gx:-54, gz:21, props:['ハウラー発光大橋','ビクトリア記念ホロ','ダージリン茶葉取引','ベンガル金融タワー'] },
+    { id:'mumbai',     name:'ムンバイ',       country:'🇮🇳 インド', gx:-69, gz:26, props:['ムンバイ金融摩天楼','ボリウッドVRスタジオ','インド門ホロ公園','アラビア海メガ港'] },
+    { id:'hyderabad',  name:'ハイデラバード', country:'🇮🇳 インド', gx:-59, gz:26, props:['サイバラバードIT塔','ビリヤニ自動工場','チャールミナール光殿','バイオ創薬メガラボ'] },
+    { id:'bengaluru',  name:'バンガロール',   country:'🇮🇳 インド', gx:-64, gz:31, props:['インド宇宙開発ISRO','シリコンバレー摩天楼','量子クラウド本社','ガーデンシティ塔'] },
+    { id:'cochin',     name:'コーチ',         country:'🇮🇳 インド', gx:-64, gz:36, props:['スパイス国際取引港','ケララ水上リゾート','アーユルヴェーダ館','インド洋量子ケーブル'] },
+    { id:'chennai',    name:'チェンナイ',     country:'🇮🇳 インド', gx:-54, gz:36, props:['マリーナ未来ビーチ','EV自動車メガ工場','南インドカレー館','ベンガル湾宇宙港'] }
+];
+
+// ==========================================
+// 地上格子ジャンクション
+// ==========================================
+const JUNCTIONS = [
+    { id:'j_hk_nw', gx:24,  gz:-36, kind:'yellow' },
+    { id:'j_hk_n',  gx:29,  gz:-36, kind:'blue'   },
+    { id:'j_hk_ne', gx:34,  gz:-36, kind:'green'  },
+    { id:'j_hk_w',  gx:24,  gz:-32, kind:'blue'   },
+    { id:'j_hk_e',  gx:34,  gz:-32, kind:'yellow' },
+    { id:'j_hk_s',  gx:29,  gz:-28, kind:'blue'   },
+    { id:'j_hk_se', gx:34,  gz:-28, kind:'red'    },
+
+    { id:'j_th_nw', gx:20,  gz:-24, kind:'blue'   },
+    { id:'j_th_ne', gx:30,  gz:-24, kind:'yellow' },
+    { id:'j_th_c1', gx:24,  gz:-20, kind:'green'  },
+    { id:'j_th_c2', gx:24,  gz:-16, kind:'yellow' },
+    { id:'j_th_sw', gx:20,  gz:-12, kind:'blue'   },
+    { id:'j_th_se', gx:30,  gz:-12, kind:'blue'   },
+
+    { id:'j_kt_w',   gx:20, gz:-4,  kind:'blue'   },
+    { id:'j_kt_e',   gx:30, gz:-4,  kind:'yellow' },
+    { id:'j_kt_bay', gx:30, gz:4,   kind:'green'  },
+
+    { id:'j_cb_n',  gx:12,  gz:-8,  kind:'yellow' },
+    { id:'j_cb_w',  gx:8,   gz:-4,  kind:'blue'   },
+    { id:'j_cb_c',  gx:16,  gz:-4,  kind:'green'  },
+    { id:'j_cb_s',  gx:16,  gz:0,   kind:'blue'   },
+    { id:'j_cb_se', gx:16,  gz:4,   kind:'yellow' },
+
+    { id:'j_kk_nw', gx:0,   gz:-4,  kind:'blue'   },
+    { id:'j_kk_n',  gx:4,   gz:-4,  kind:'yellow' },
+    { id:'j_kk_e',  gx:8,   gz:4,   kind:'green'  },
+    { id:'j_kk_s',  gx:4,   gz:8,   kind:'yellow' },
+    { id:'j_kk_se', gx:8,   gz:8,   kind:'blue'   },
+
+    { id:'j_cg_nw', gx:-14, gz:-4,  kind:'yellow' },
+    { id:'j_cg_w',  gx:-18, gz:0,   kind:'blue'   },
+
+    { id:'j_sk_n',  gx:-7,  gz:4,   kind:'yellow' },
+    { id:'j_sk_sw', gx:-10, gz:8,   kind:'blue'   },
+
+    { id:'j_ks_sw', gx:-22, gz:12,  kind:'green'  },
+    { id:'j_ks_se', gx:-14, gz:12,  kind:'blue'   },
+    { id:'j_ok_e',  gx:-15, gz:17,  kind:'yellow' },
+    { id:'j_ok_s',  gx:-18, gz:20,  kind:'blue'   },
+    { id:'j_ok_se', gx:-15, gz:20,  kind:'green'  },
+
+    { id:'j_kr_ne',   gx:-28, gz:-8, kind:'yellow' },
+    { id:'j_kr_w',    gx:-36, gz:-4, kind:'blue'   },
+    { id:'j_kr_e',    gx:-28, gz:-4, kind:'green'  },
+    { id:'j_kr_sw',   gx:-36, gz:0,  kind:'yellow' },
+    { id:'j_kr_c',    gx:-32, gz:0,  kind:'blue'   },
+    { id:'j_kr_s',    gx:-32, gz:4,  kind:'yellow' },
+    { id:'j_jeju_w',  gx:-32, gz:8,  kind:'blue'   },
+    { id:'j_jeju_sw', gx:-32, gz:11, kind:'green'  },
+    { id:'j_jeju_se', gx:-28, gz:11, kind:'yellow' },
+
+    { id:'j_tw_nw', gx:-32, gz:17, kind:'blue'   },
+    { id:'j_tw_c',  gx:-28, gz:21, kind:'yellow' },
+    { id:'j_tw_se', gx:-24, gz:25, kind:'green'  },
+
+    { id:'j_vn_nw', gx:-46, gz:21, kind:'yellow' },
+    { id:'j_vn_w1', gx:-46, gz:25, kind:'blue'   },
+    { id:'j_vn_c1', gx:-41, gz:25, kind:'green'  },
+    { id:'j_vn_w2', gx:-46, gz:29, kind:'yellow' },
+    { id:'j_vn_c2', gx:-41, gz:29, kind:'blue'   },
+    { id:'j_vn_w3', gx:-46, gz:33, kind:'blue'   },
+    { id:'j_vn_s',  gx:-41, gz:37, kind:'yellow' },
+    { id:'j_vn_se', gx:-36, gz:37, kind:'green'  },
+
+    { id:'j_my_n',  gx:-50, gz:42, kind:'blue'   },
+    { id:'j_my_w',  gx:-54, gz:46, kind:'yellow' },
+    { id:'j_my_e',  gx:-46, gz:46, kind:'green'  },
+    { id:'j_my_s',  gx:-50, gz:50, kind:'blue'   },
+    { id:'j_sg_w',  gx:-50, gz:53, kind:'yellow' },
+    { id:'j_sg_sw', gx:-50, gz:56, kind:'blue'   },
+    { id:'j_sg_se', gx:-46, gz:56, kind:'green'  },
+    { id:'j_bn_nw', gx:-40, gz:42, kind:'blue'   },
+    { id:'j_bn_ne', gx:-32, gz:42, kind:'yellow' },
+    { id:'j_bn_w',  gx:-40, gz:46, kind:'green'  },
+    { id:'j_bn_c',  gx:-36, gz:46, kind:'yellow' },
+    { id:'j_bn_e',  gx:-32, gz:46, kind:'blue'   },
+    { id:'j_bn_sw', gx:-40, gz:50, kind:'blue'   },
+    { id:'j_bn_s',  gx:-36, gz:50, kind:'red'    },
+    { id:'j_bn_se', gx:-32, gz:50, kind:'yellow' },
+
+    { id:'j_in_border', gx:-50, gz:21, kind:'yellow' },
+    { id:'j_in_nw',     gx:-69, gz:11, kind:'blue'   },
+    { id:'j_in_n',      gx:-59, gz:11, kind:'yellow' },
+    { id:'j_in_ne',     gx:-54, gz:11, kind:'green'  },
+    { id:'j_in_c1',     gx:-64, gz:16, kind:'yellow' },
+    { id:'j_in_e1',     gx:-54, gz:16, kind:'blue'   },
+    { id:'j_in_c2',     gx:-64, gz:21, kind:'green'  },
+    { id:'j_in_c3',     gx:-59, gz:21, kind:'blue'   },
+    { id:'j_in_w2',     gx:-64, gz:26, kind:'yellow' },
+    { id:'j_in_e2',     gx:-54, gz:26, kind:'blue'   },
+    { id:'j_in_sw1',    gx:-69, gz:31, kind:'blue'   },
+    { id:'j_in_s1',     gx:-59, gz:31, kind:'green'  },
+    { id:'j_in_e3',     gx:-54, gz:31, kind:'yellow' },
+    { id:'j_in_sw2',    gx:-69, gz:36, kind:'yellow' },
+    { id:'j_in_s2',     gx:-59, gz:36, kind:'blue'   }
+];
+
+CITIES.forEach(c => {
+    c.x = c.gx * GRID_UNIT;
+    c.z = c.gz * GRID_UNIT;
+});
+JUNCTIONS.forEach(j => {
+    j.x = j.gx * GRID_UNIT;
+    j.z = j.gz * GRID_UNIT;
+});
+
+const GRID_BOUNDS = {
+    minGx: -73,
+    maxGx: 38,
+    minGz: -41,
+    maxGz: 61
+};
+
+// ==========================================
+// 鉄道路線＆圧縮海路ルート定義 [idA, idB, isSea]
+// ==========================================
+const ROUTES = [
+    ['j_hk_nw','j_hk_n',false], ['j_hk_n','j_hk_ne',false],
+    ['j_hk_w','sapporo',false], ['sapporo','j_hk_e',false],
+    ['hakodate','j_hk_s',false], ['j_hk_s','j_hk_se',false],
+    ['j_hk_nw','j_hk_w',false], ['j_hk_w','hakodate',false],
+    ['j_hk_n','sapporo',false], ['sapporo','j_hk_s',false],
+    ['j_hk_ne','j_hk_e',false], ['j_hk_e','j_hk_se',false],
+    ['hakodate','aomori',true],
+
+    ['j_th_nw','aomori',false], ['aomori','j_th_ne',false],
+    ['akita','j_th_c1',false], ['j_th_c1','morioka',false],
+    ['yamagata','j_th_c2',false], ['j_th_c2','sendai',false],
+    ['j_th_sw','fukushima',false], ['fukushima','j_th_se',false],
+    ['j_th_nw','akita',false], ['akita','yamagata',false], ['yamagata','j_th_sw',false],
+    ['aomori','j_th_c1',false], ['j_th_c1','j_th_c2',false], ['j_th_c2','fukushima',false],
+    ['j_th_ne','morioka',false], ['morioka','sendai',false], ['sendai','j_th_se',false],
+    ['j_th_sw','maebashi',false], ['fukushima','utsunomiya',false], ['j_th_se','mito',false],
+    ['niigata','j_th_sw',false],
+
+    ['maebashi','utsunomiya',false], ['utsunomiya','mito',false],
+    ['j_kt_w','saitama',false], ['saitama','j_kt_e',false],
+    ['kofu','tokyo',false], ['tokyo','chiba',false],
+    ['shizuoka','yokohama',false],
+    ['yokohama','j_kt_bay',true],
+    ['maebashi','j_kt_w',false], ['j_kt_w','kofu',false], ['kofu','shizuoka',false],
+    ['utsunomiya','saitama',false], ['saitama','tokyo',false], ['tokyo','yokohama',false],
+    ['mito','j_kt_e',false], ['j_kt_e','chiba',false], ['chiba','j_kt_bay',false],
+
+    ['kanazawa','toyama',false], ['toyama','niigata',false],
+    ['fukui','j_cb_n',false], ['j_cb_n','nagano',false], ['nagano','maebashi',false],
+    ['j_cb_w','gifu',false], ['gifu','j_cb_c',false], ['j_cb_c','j_kt_w',false],
+    ['otsu','nagoya',false], ['nagoya','j_cb_s',false], ['j_cb_s','kofu',false],
+    ['j_kk_e','tsu',false], ['tsu','j_cb_se',false], ['j_cb_se','shizuoka',false],
+    ['kanazawa','fukui',false], ['fukui','j_cb_w',false], ['j_cb_w','otsu',false], ['otsu','j_kk_e',false],
+    ['toyama','j_cb_n',false], ['j_cb_n','gifu',false], ['gifu','nagoya',false], ['nagoya','tsu',false],
+    ['niigata','nagano',false], ['nagano','j_cb_c',false], ['j_cb_c','j_cb_s',false], ['j_cb_s','j_cb_se',false],
+
+    ['j_kk_nw','j_kk_n',false], ['j_kk_n','j_cb_w',false],
+    ['kobe','kyoto',false], ['kyoto','otsu',false],
+    ['osaka','nara',false], ['nara','j_kk_e',false],
+    ['wakayama','j_kk_s',false], ['j_kk_s','j_kk_se',false],
+    ['j_kk_nw','kobe',false], ['kobe','osaka',false], ['osaka','wakayama',false],
+    ['j_kk_n','kyoto',false], ['kyoto','nara',false], ['nara','j_kk_s',false],
+    ['j_kk_e','j_kk_se',false],
+
+    ['j_cg_nw','matsue',false], ['matsue','tottori',false], ['tottori','j_kk_nw',false],
+    ['j_cg_w','yamaguchi',false], ['yamaguchi','hiroshima',false], ['hiroshima','okayama',false], ['okayama','kobe',false],
+    ['j_cg_nw','yamaguchi',false], ['matsue','hiroshima',false], ['tottori','okayama',false],
+
+    ['hiroshima','matsuyama',true],
+    ['okayama','takamatsu',true],
+    ['takamatsu','osaka',true],
+    ['tokushima','wakayama',true],
+    ['matsuyama','j_sk_n',false], ['j_sk_n','takamatsu',false],
+    ['j_sk_sw','kochi',false], ['kochi','tokushima',false],
+    ['matsuyama','j_sk_sw',false], ['j_sk_n','kochi',false], ['takamatsu','tokushima',false],
+
+    ['j_cg_w','fukuoka',true],
+    ['oita','matsuyama',true],
+    ['saga','fukuoka',false], ['fukuoka','oita',false],
+    ['nagasaki','kumamoto',false], ['kumamoto','miyazaki',false],
+    ['j_ks_sw','kagoshima',false], ['kagoshima','j_ks_se',false],
+    ['saga','nagasaki',false], ['nagasaki','j_ks_sw',false],
+    ['fukuoka','kumamoto',false], ['kumamoto','kagoshima',false],
+    ['oita','miyazaki',false], ['miyazaki','j_ks_se',false],
+    ['kagoshima','naha',true],
+    ['naha','j_ok_e',false], ['j_ok_s','j_ok_se',false],
+    ['naha','j_ok_s',false], ['j_ok_e','j_ok_se',false],
+
+    ['busan','saga',true],
+    ['jeju','nagasaki',true],
+    ['incheon','seoul',false], ['seoul','j_kr_ne',false],
+    ['j_kr_w','daejeon',false], ['daejeon','j_kr_e',false],
+    ['j_kr_sw','j_kr_c',false], ['j_kr_c','daegu',false],
+    ['gwangju','j_kr_s',false], ['j_kr_s','busan',false],
+    ['incheon','j_kr_w',false], ['j_kr_w','j_kr_sw',false], ['j_kr_sw','gwangju',false],
+    ['seoul','daejeon',false], ['daejeon','j_kr_c',false], ['j_kr_c','j_kr_s',false],
+    ['j_kr_ne','j_kr_e',false], ['j_kr_e','daegu',false], ['daegu','busan',false],
+    ['j_kr_s','j_jeju_w',true], ['busan','jeju',true],
+    ['j_jeju_w','jeju',false], ['j_jeju_sw','j_jeju_se',false],
+    ['j_jeju_w','j_jeju_sw',false], ['jeju','j_jeju_se',false],
+
+    ['taipei','naha',true],
+    ['j_jeju_se','hsinchu',true],
+    ['j_tw_nw','hsinchu',false], ['hsinchu','taipei',false],
+    ['taichung','j_tw_c',false], ['j_tw_c','hualien',false],
+    ['tainan','kaohsiung',false], ['kaohsiung','j_tw_se',false],
+    ['j_tw_nw','taichung',false], ['taichung','tainan',false],
+    ['hsinchu','j_tw_c',false], ['j_tw_c','kaohsiung',false],
+    ['taipei','hualien',false], ['hualien','j_tw_se',false],
+
+    ['haiphong','taichung',true],
+    ['hue','tainan',true],
+    ['j_vn_nw','hanoi',false], ['hanoi','haiphong',false],
+    ['j_vn_w1','j_vn_c1',false], ['j_vn_c1','hue',false],
+    ['j_vn_w2','j_vn_c2',false], ['j_vn_c2','danang',false],
+    ['j_vn_w3','hochiminh',false], ['hochiminh','nhatrang',false],
+    ['cantho','j_vn_s',false], ['j_vn_s','j_vn_se',false],
+    ['j_vn_nw','j_vn_w1',false], ['j_vn_w1','j_vn_w2',false], ['j_vn_w2','j_vn_w3',false], ['j_vn_w3','cantho',false],
+    ['hanoi','j_vn_c1',false], ['j_vn_c1','j_vn_c2',false], ['j_vn_c2','hochiminh',false], ['hochiminh','j_vn_s',false],
+    ['haiphong','hue',false], ['hue','danang',false], ['danang','nhatrang',false], ['nhatrang','j_vn_se',false],
+
+    ['cantho','kotabharu',true],
+    ['j_vn_se','kotakinabalu',true],
+    ['kotabharu','j_bn_nw',true],
+    ['johorbahru','j_bn_sw',true],
+    ['penang','j_my_n',false], ['j_my_n','kotabharu',false],
+    ['j_my_w','kualalumpur',false], ['kualalumpur','j_my_e',false],
+    ['malacca','j_my_s',false], ['j_my_s','johorbahru',false],
+    ['penang','j_my_w',false], ['j_my_w','malacca',false],
+    ['j_my_n','kualalumpur',false], ['kualalumpur','j_my_s',false],
+    ['kotabharu','j_my_e',false], ['j_my_e','johorbahru',false],
+    ['j_my_s','j_sg_w',true], ['johorbahru','singapore',true],
+    ['j_sg_w','singapore',false], ['j_sg_sw','j_sg_se',false],
+    ['j_sg_w','j_sg_sw',false], ['singapore','j_sg_se',false],
+    ['j_bn_nw','kotakinabalu',false], ['kotakinabalu','j_bn_ne',false],
+    ['j_bn_w','j_bn_c',false], ['j_bn_c','j_bn_e',false],
+    ['j_bn_sw','j_bn_s',false], ['j_bn_s','j_bn_se',false],
+    ['j_bn_nw','j_bn_w',false], ['j_bn_w','j_bn_sw',false],
+    ['kotakinabalu','j_bn_c',false], ['j_bn_c','j_bn_s',false],
+    ['j_bn_ne','j_bn_e',false], ['j_bn_e','j_bn_se',false],
+
+    ['kolkata','j_in_border',false], ['j_in_border','j_vn_nw',false],
+    ['chennai','penang',true],
+    ['j_in_nw','delhi',false], ['delhi','j_in_n',false], ['j_in_n','j_in_ne',false],
+    ['jaipur','j_in_c1',false], ['j_in_c1','agra',false], ['agra','j_in_e1',false],
+    ['ahmedabad','j_in_c2',false], ['j_in_c2','j_in_c3',false], ['j_in_c3','kolkata',false],
+    ['mumbai','j_in_w2',false], ['j_in_w2','hyderabad',false], ['hyderabad','j_in_e2',false],
+    ['j_in_sw1','bengaluru',false], ['bengaluru','j_in_s1',false], ['j_in_s1','j_in_e3',false],
+    ['j_in_sw2','cochin',false], ['cochin','j_in_s2',false], ['j_in_s2','chennai',false],
+    ['j_in_nw','jaipur',false], ['jaipur','ahmedabad',false], ['ahmedabad','mumbai',false], ['mumbai','j_in_sw1',false], ['j_in_sw1','j_in_sw2',false],
+    ['delhi','j_in_c1',false], ['j_in_c1','j_in_c2',false], ['j_in_c2','j_in_w2',false], ['j_in_w2','bengaluru',false], ['bengaluru','cochin',false],
+    ['j_in_n','agra',false], ['agra','j_in_c3',false], ['j_in_c3','hyderabad',false], ['hyderabad','j_in_s1',false], ['j_in_s1','j_in_s2',false],
+    ['j_in_ne','j_in_e1',false], ['j_in_e1','kolkata',false], ['kolkata','j_in_e2',false], ['j_in_e2','j_in_e3',false], ['j_in_e3','chennai',false]
+];
+
+// ==========================================
+// グリッド空き区画内・名所＆名産品配置座標（全84カ所）
+// ==========================================
+const LANDMARK_SPOTS = {
+    furanoLavender:    { gx: 26.5, gz: -34.0, isSea: false, scale: 1.40 },
+    sapporoClock:      { gx: 31.5, gz: -34.0, isSea: false, scale: 1.45 },
+    goryokaku:         { gx: 26.5, gz: -30.0, isSea: false, scale: 1.45 },
+    kushiroCrab:       { gx: 31.5, gz: -30.0, isSea: false, scale: 1.45 },
+    akitaNamahage:     { gx: 22.0, gz: -22.0, isSea: false, scale: 1.40 },
+    aomoriApple:       { gx: 27.0, gz: -22.0, isSea: false, scale: 1.50 },
+    yamagataCherry:    { gx: 22.0, gz: -18.0, isSea: false, scale: 1.45 },
+    sendaiDate:        { gx: 27.0, gz: -18.0, isSea: false, scale: 1.45 },
+    fukushimaAkabeko:  { gx: 22.0, gz: -14.0, isSea: false, scale: 1.40 },
+    moriokaWanko:      { gx: 27.0, gz: -14.0, isSea: false, scale: 1.45 },
+    nikkoGate:         { gx: 22.0, gz: -10.0, isSea: false, scale: 1.40 },
+    utsunomiyaGyoza:   { gx: 27.0, gz: -10.0, isSea: false, scale: 1.45 },
+    kusatsuOnsen:      { gx: 22.0, gz: -6.0,  isSea: false, scale: 1.40 },
+    mitoNatto:         { gx: 27.0, gz: -6.0,  isSea: false, scale: 1.40 },
+    asakusaKaminarimon:{ gx: 22.0, gz: -2.0,  isSea: false, scale: 1.45 },
+    tokyoTower:        { gx: 27.0, gz: -2.0,  isSea: false, scale: 1.50 },
+    mtFuji:            { gx: 22.0, gz: 2.0,   isSea: false, scale: 1.38 },
+    kanazawaLamp:      { gx: 10.0, gz: -10.0, isSea: false, scale: 1.45 },
+    niigataOnigiri:    { gx: 14.0, gz: -10.0, isSea: false, scale: 1.40 },
+    fukuiDino:         { gx: 10.0, gz: -6.0,  isSea: false, scale: 1.45 },
+    shirakawago:       { gx: 14.0, gz: -6.0,  isSea: false, scale: 1.40 },
+    nagoyaCastle:      { gx: 14.0, gz: -2.0,  isSea: false, scale: 1.40 },
+    kofuGrapes:        { gx: 18.0, gz: -2.0,  isSea: false, scale: 1.45 },
+    iseShrine:         { gx: 10.0, gz: 2.0,   isSea: false, scale: 1.40 },
+    shizuokaTea:       { gx: 18.0, gz: 2.0,   isSea: false, scale: 1.40 },
+    kobePortTower:     { gx: 2.0,  gz: -2.0,  isSea: false, scale: 1.45 },
+    kyotoPagoda:       { gx: 6.0,  gz: -2.0,  isSea: false, scale: 1.40 },
+    tsutenkaku:        { gx: 2.0,  gz: 2.0,   isSea: false, scale: 1.40 },
+    naraDaibutsu:      { gx: 6.0,  gz: 2.0,   isSea: false, scale: 1.40 },
+    wakayamaPanda:     { gx: 6.0,  gz: 6.0,   isSea: false, scale: 1.40 },
+    izumoShrine:       { gx: -12.0, gz: -2.0, isSea: false, scale: 1.40 },
+    tottoriDunes:      { gx: -7.0,  gz: -2.0, isSea: false, scale: 1.45 },
+    okayamaPeach:      { gx: -2.0,  gz: -2.0, isSea: false, scale: 1.45 },
+    itsukushima:       { gx: -7.0,  gz: 2.0,  isSea: true,  scale: 1.55 },
+    dogoOnsen:         { gx: -8.5,  gz: 6.0,  isSea: false, scale: 1.15 },
+    sanukiUdon:        { gx: -5.5,  gz: 6.0,  isSea: false, scale: 1.20 },
+    fukuokaTower:      { gx: -20.0, gz: 6.0,  isSea: false, scale: 1.40 },
+    beppuJigoku:       { gx: -16.0, gz: 6.0,  isSea: false, scale: 1.40 },
+    nagasakiWindmill:  { gx: -20.0, gz: 10.0, isSea: false, scale: 1.40 },
+    sakurajima:        { gx: -16.0, gz: 10.0, isSea: false, scale: 1.32 },
+    shuriCastle:       { gx: -16.5, gz: 18.5, isSea: false, scale: 1.15 },
+
+    seoulTower:        { gx: -30.0, gz: -6.0, isSea: false, scale: 1.40 },
+    gyeongbokgung:     { gx: -34.0, gz: -2.0, isSea: false, scale: 1.40 },
+    daegu83:           { gx: -30.0, gz: -2.0, isSea: false, scale: 1.40 },
+    bibimbapPot:       { gx: -34.0, gz: 2.0,  isSea: false, scale: 1.40 },
+    kpopStage:         { gx: -30.0, gz: 2.0,  isSea: false, scale: 1.40 },
+    busanBridge:       { gx: -25.0, gz: 6.0,  isSea: true,  scale: 1.45 },
+    jejuDolhareu:      { gx: -30.0, gz: 9.5,  isSea: false, scale: 1.25 },
+
+    jiufenLantern:     { gx: -30.0, gz: 19.0, isSea: false, scale: 1.40 },
+    taipei101:         { gx: -26.0, gz: 19.0, isSea: false, scale: 1.40 },
+    taichungBoba:      { gx: -30.0, gz: 23.0, isSea: false, scale: 1.45 },
+    kaohsiungTwin:     { gx: -26.0, gz: 23.0, isSea: false, scale: 1.40 },
+    taiwanMango:       { gx: -22.0, gz: 23.0, isSea: false, scale: 1.35 },
+
+    hanoiTurtle:       { gx: -43.5, gz: 23.0, isSea: false, scale: 1.45 },
+    vietnamPho:        { gx: -38.5, gz: 23.0, isSea: false, scale: 1.45 },
+    halongRocks:       { gx: -34.0, gz: 23.0, isSea: true,  scale: 1.35 },
+    sapaTerrace:       { gx: -43.5, gz: 27.0, isSea: false, scale: 1.45 },
+    danangDragon:      { gx: -38.5, gz: 27.0, isSea: false, scale: 1.40 },
+    hoianLantern:      { gx: -43.5, gz: 31.0, isSea: false, scale: 1.45 },
+    vietnamCoffee:     { gx: -38.5, gz: 31.0, isSea: false, scale: 1.45 },
+    hcmChurch:         { gx: -43.5, gz: 35.0, isSea: false, scale: 1.40 },
+
+    penangBridge:      { gx: -52.0, gz: 44.0, isSea: false, scale: 1.35 },
+    petronas:          { gx: -48.0, gz: 44.0, isSea: false, scale: 1.45 },
+    malaccaShip:       { gx: -52.0, gz: 48.0, isSea: false, scale: 1.40 },
+    malaysiaDurian:    { gx: -38.0, gz: 44.0, isSea: false, scale: 1.45 },
+    kinabalu:          { gx: -34.0, gz: 44.0, isSea: false, scale: 1.35 },
+    blueMosque:        { gx: -38.0, gz: 48.0, isSea: false, scale: 1.40 },
+    orangutanTree:     { gx: -34.0, gz: 48.0, isSea: false, scale: 1.40 },
+    marinaBay:         { gx: -48.0, gz: 54.5, isSea: false, scale: 1.25 },
+    merlion:           { gx: -53.2, gz: 54.5, isSea: true,  scale: 1.40 },
+
+    qutbMinar:         { gx: -66.5, gz: 13.5, isSea: false, scale: 1.50 },
+    tajMahal:          { gx: -56.5, gz: 13.5, isSea: false, scale: 1.50 },
+    pinkPalace:        { gx: -66.5, gz: 18.5, isSea: false, scale: 1.50 },
+    indiaCurry:        { gx: -61.5, gz: 18.5, isSea: false, scale: 1.50 },
+    darjeelingTea:     { gx: -56.5, gz: 18.5, isSea: false, scale: 1.45 },
+    indiaElephant:     { gx: -66.5, gz: 23.5, isSea: false, scale: 1.48 },
+    gangesGhat:        { gx: -61.5, gz: 23.5, isSea: false, scale: 1.48 },
+    howrahBridge:      { gx: -56.5, gz: 23.5, isSea: false, scale: 1.45 },
+    gatewayIndia:      { gx: -66.5, gz: 28.5, isSea: false, scale: 1.50 },
+    bollywoodClapper:  { gx: -61.5, gz: 28.5, isSea: false, scale: 1.50 },
+    lotusTemple:       { gx: -56.5, gz: 28.5, isSea: false, scale: 1.45 },
+    keralaBoat:        { gx: -66.5, gz: 33.5, isSea: false, scale: 1.45 },
+    isroRocket:        { gx: -61.5, gz: 33.5, isSea: false, scale: 1.50 },
+    chennaiTemple:     { gx: -56.5, gz: 33.5, isSea: false, scale: 1.50 }
+};
+
+const AIRPORT_FACILITY_SPOTS = {
+    tokyo:       { gx: 27.0,  gz: 2.0  },
+    osaka:       { gx: 2.0,   gz: 6.0  },
+    seoul:       { gx: -34.0, gz: -6.0 },
+    taipei:      { gx: -22.0, gz: 18.5 },
+    hochiminh:   { gx: -38.5, gz: 35.0 },
+    kualalumpur: { gx: -48.0, gz: 48.0 },
+    singapore:   { gx: -42.6, gz: 54.5 },
+    delhi:       { gx: -61.5, gz: 13.5 }
+};
+
+const LAYER_Y = {
+    SEA: 0.0,
+    LAND: 1.0,
+    RAIL_BASE: 1.08,
+    RAIL_TIE: 1.15,
+    RAIL_METAL: 1.23,
+    TILE_BASE: 1.27,
+    TILE_RIM: 1.32,
+    TILE_TOP: 1.36,
+    KART: 1.40
+};
+
+/**
+ * ==========================================
+ * 3. オリジナルSVGイラストキャラクター生成
+ * ==========================================
+ */
+function getCharacterSVG(type, suitColor = '#00f0ff') {
+if (type === 'fere') {
+        // フェレ：FERE.jpeg があれば優先表示、ない場合はフェレットのオリジナルSVGを表示
+        return `
+        <div class="w-full h-full flex items-end justify-center">
+            <img src="FERE.jpeg" alt="" class="w-full h-full max-w-[168px] max-h-[168px] object-cover object-top rounded-full border-4 border-emerald-300 bg-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.85)]" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='block';" />
+            <div style="display:none;" class="w-full h-full">
+                <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_18px_rgba(52,211,153,0.8)]">
+                    <defs>
+                        <radialGradient id="fereAura" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stop-color="#34d399" stop-opacity="0.45"/>
+                            <stop offset="65%" stop-color="#0ea5e9" stop-opacity="0.22"/>
+                            <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+                        </radialGradient>
+                        <linearGradient id="fereFur" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stop-color="#fffbeb"/>
+                            <stop offset="70%" stop-color="#fde68a"/>
+                            <stop offset="100%" stop-color="#d6bfa2"/>
+                        </linearGradient>
+                    </defs>
+                    <circle cx="90" cy="92" r="80" fill="url(#fereAura)"/>
+                    <path d="M126 154 Q166 140 162 96 Q158 76 144 86 Q138 112 122 134 Z" fill="#5c4033" stroke="#0f172a" stroke-width="4.5" stroke-linejoin="round"/>
+                    <path d="M46 174 C44 128 58 106 88 106 C118 106 132 128 134 174 Z" fill="url(#fereFur)" stroke="#0f172a" stroke-width="4.5"/>
+                    <ellipse cx="64" cy="144" rx="13" ry="18" fill="#5c4033" stroke="#0f172a" stroke-width="3.8" transform="rotate(-14 64 144)"/>
+                    <ellipse cx="114" cy="144" rx="13" ry="18" fill="#5c4033" stroke="#0f172a" stroke-width="3.8" transform="rotate(14 114 144)"/>
+                    <rect x="64" y="130" width="52" height="34" rx="7" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+                    <rect x="69" y="135" width="42" height="24" rx="3" fill="#0c4a6e"/>
+                    <text x="90" y="152" text-anchor="middle" fill="#fef08a" font-family="sans-serif" font-weight="900" font-size="14">🛒EC</text>
+                    <circle cx="52" cy="54" r="15" fill="#fffbeb" stroke="#0f172a" stroke-width="4.2"/>
+                    <circle cx="53" cy="55" r="8" fill="#fda4af"/>
+                    <circle cx="128" cy="54" r="15" fill="#fffbeb" stroke="#0f172a" stroke-width="4.2"/>
+                    <circle cx="127" cy="55" r="8" fill="#fda4af"/>
+                    <ellipse cx="90" cy="82" rx="46" ry="38" fill="#fffbeb" stroke="#0f172a" stroke-width="4.8"/>
+                    <path d="M48 76 C56 62 76 64 90 74 C104 64 124 62 132 76 C126 92 108 94 94 86 L90 82 L86 86 C72 94 54 92 48 76 Z" fill="#6b4423"/>
+                    <circle cx="70" cy="79" r="7.5" fill="#0f172a"/>
+                    <circle cx="67.5" cy="76.5" r="2.6" fill="#ffffff"/>
+                    <circle cx="110" cy="79" r="7.5" fill="#0f172a"/>
+                    <circle cx="107.5" cy="76.5" r="2.6" fill="#ffffff"/>
+                    <ellipse cx="56" cy="94" rx="7" ry="4" fill="#fda4af" opacity="0.7"/>
+                    <ellipse cx="124" cy="94" rx="7" ry="4" fill="#fda4af" opacity="0.7"/>
+                    <ellipse cx="90" cy="92" rx="6.5" ry="4.5" fill="#fb7185" stroke="#0f172a" stroke-width="2"/>
+                    <path d="M80 100 Q90 108 100 100" fill="none" stroke="#0f172a" stroke-width="3" stroke-linecap="round"/>
+                    <line x1="32" y1="88" x2="50" y2="91" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <line x1="30" y1="97" x2="50" y2="97" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <line x1="148" y1="88" x2="130" y2="91" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <line x1="150" y1="97" x2="130" y2="97" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+                    <text x="148" y="42" text-anchor="middle" fill="#34d399" stroke="#0f172a" stroke-width="1.2" font-family="sans-serif" font-weight="900" font-size="26">♠</text>
+                    <text x="32" y="44" text-anchor="middle" fill="#fde047" stroke="#0f172a" stroke-width="1" font-family="sans-serif" font-weight="900" font-size="18">♠</text>
+                </svg>
+            </div>
+        </div>`;
+    }
+
+if (type === 'noah') {
+        // NoaH：NoaH.jpg があれば優先表示、ない場合はラッパを吹く天使の美少女SVGを表示
+        return `
+        <div class="w-full h-full flex items-end justify-center">
+            <img src="NoaH.jpg" alt="" class="w-full h-full max-w-[168px] max-h-[168px] object-cover object-top rounded-full border-4 border-sky-300 bg-slate-950 shadow-[0_6px_22px_rgba(56,189,248,0.85)]" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='block';" />
+            <div style="display:none;" class="w-full h-full">
+                <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_20px_rgba(56,189,248,0.85)]">
+                    <defs>
+                        <radialGradient id="noahAura" cx="50%" cy="48%" r="50%">
+                            <stop offset="0%" stop-color="#fef08a" stop-opacity="0.55"/>
+                            <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.28"/>
+                            <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+                        </radialGradient>
+                        <linearGradient id="noahHair" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#fef9c3"/>
+                            <stop offset="55%" stop-color="#fde047"/>
+                            <stop offset="100%" stop-color="#f59e0b"/>
+                        </linearGradient>
+                        <linearGradient id="noahWing" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#ffffff"/>
+                            <stop offset="70%" stop-color="#e0f2fe"/>
+                            <stop offset="100%" stop-color="#bae6fd"/>
+                        </linearGradient>
+                        <linearGradient id="noahTrumpet" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="#eab308"/>
+                            <stop offset="55%" stop-color="#fef08a"/>
+                            <stop offset="100%" stop-color="#f59e0b"/>
+                        </linearGradient>
+                    </defs>
+                    <circle cx="88" cy="88" r="82" fill="url(#noahAura)"/>
+                    <path d="M58 104 C28 96 10 72 14 50 C26 56 38 62 48 70 C24 68 12 82 18 98 C30 98 42 98 52 104 C28 106 20 120 28 134 C40 130 50 122 58 114 Z" fill="url(#noahWing)" stroke="#38bdf8" stroke-width="2.6" stroke-linejoin="round"/>
+                    <path d="M112 98 C134 86 150 64 148 44 C138 52 128 58 118 66 C138 64 150 76 146 90 C136 92 126 94 116 98 C134 102 142 114 136 126 C126 124 118 118 110 110 Z" fill="url(#noahWing)" stroke="#38bdf8" stroke-width="2.6" stroke-linejoin="round"/>
+                    <ellipse cx="82" cy="22" rx="28" ry="7.5" fill="none" stroke="#facc15" stroke-width="5"/>
+                    <ellipse cx="82" cy="22" rx="28" ry="7.5" fill="none" stroke="#fef9c3" stroke-width="2"/>
+                    <path d="M46 66 C38 96 36 132 48 164 C66 158 102 158 118 164 C126 132 124 96 116 66 C112 40 98 30 82 30 C64 30 50 42 46 66 Z" fill="url(#noahHair)" stroke="#78350f" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M50 176 C54 134 66 122 84 122 C102 122 114 134 118 176 Z" fill="#ffffff" stroke="#0f172a" stroke-width="3.6" stroke-linejoin="round"/>
+                    <path d="M64 126 Q84 138 104 126 L108 142 Q84 150 60 142 Z" fill="#e0f2fe" stroke="#38bdf8" stroke-width="2.2" stroke-linejoin="round"/>
+                    <circle cx="84" cy="138" r="5" fill="#facc15" stroke="#92400e" stroke-width="1.8"/>
+                    <path d="M68 152 Q84 160 100 152" fill="none" stroke="#facc15" stroke-width="3" stroke-linecap="round"/>
+                    <rect x="76" y="108" width="14" height="16" rx="6" fill="#fde2cc" stroke="#7c2d12" stroke-width="2.4"/>
+                    <path d="M54 76 C54 48 110 48 110 76 C110 102 96 115 82 115 C68 115 54 102 54 76 Z" fill="#fff1e6" stroke="#7c2d12" stroke-width="3.2"/>
+                    <ellipse cx="66" cy="94" rx="7.5" ry="4" fill="#fda4af" opacity="0.55"/>
+                    <ellipse cx="98" cy="94" rx="7.5" ry="4" fill="#fda4af" opacity="0.55"/>
+                    <ellipse cx="70" cy="83" rx="7.2" ry="8.5" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+                    <ellipse cx="71" cy="84" rx="5.2" ry="6.6" fill="#0284c7"/>
+                    <ellipse cx="71" cy="85.5" rx="3.4" ry="4" fill="#38bdf8"/>
+                    <circle cx="71" cy="83.5" r="2.2" fill="#0f172a"/>
+                    <circle cx="68.5" cy="80" r="2.2" fill="#ffffff"/>
+                    <circle cx="73" cy="87" r="1.1" fill="#ffffff"/>
+                    <path d="M62 76 Q70 71 78 76" fill="none" stroke="#1e293b" stroke-width="2.8" stroke-linecap="round"/>
+                    <ellipse cx="95" cy="83" rx="7.2" ry="8.5" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+                    <ellipse cx="94" cy="84" rx="5.2" ry="6.6" fill="#0284c7"/>
+                    <ellipse cx="94" cy="85.5" rx="3.4" ry="4" fill="#38bdf8"/>
+                    <circle cx="94" cy="83.5" r="2.2" fill="#0f172a"/>
+                    <circle cx="91.5" cy="80" r="2.2" fill="#ffffff"/>
+                    <circle cx="96" cy="87" r="1.1" fill="#ffffff"/>
+                    <path d="M87 76 Q95 71 103 76" fill="none" stroke="#1e293b" stroke-width="2.8" stroke-linecap="round"/>
+                    <path d="M63 69 Q70 66 76 69" fill="none" stroke="#92400e" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M89 69 Q95 66 102 69" fill="none" stroke="#92400e" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M50 74 C50 42 66 32 82 32 C98 32 114 42 114 74 C108 60 102 54 96 62 C90 52 82 60 76 66 C70 56 62 60 56 68 Z" fill="url(#noahHair)" stroke="#78350f" stroke-width="3" stroke-linejoin="round"/>
+                    <path d="M52 68 Q46 94 54 118" fill="none" stroke="#78350f" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M112 68 Q118 94 110 118" fill="none" stroke="#78350f" stroke-width="3" stroke-linecap="round"/>
+                    <circle cx="88" cy="102" r="3.4" fill="#fb7185" stroke="#881337" stroke-width="1.6"/>
+                    <g transform="rotate(-14 92 102)">
+                        <rect x="88" y="98" width="44" height="7" rx="3" fill="url(#noahTrumpet)" stroke="#78350f" stroke-width="2.4"/>
+                        <path d="M130 98 L156 84 L156 119 L130 105 Z" fill="url(#noahTrumpet)" stroke="#78350f" stroke-width="2.6" stroke-linejoin="round"/>
+                        <ellipse cx="156" cy="101.5" rx="4.5" ry="17.5" fill="#fef08a" stroke="#78350f" stroke-width="2.4"/>
+                        <ellipse cx="156" cy="101.5" rx="2.2" ry="11.5" fill="#ca8a04"/>
+                        <path d="M108 105 L108 128 L120 122 L132 128 L132 105 Z" fill="#38bdf8" stroke="#fef08a" stroke-width="2" stroke-linejoin="round"/>
+                        <path d="M120 110 L122 115 L127 115 L123 118 L124 123 L120 120 L116 123 L117 118 L113 115 L118 115 Z" fill="#fef08a"/>
+                    </g>
+                    <ellipse cx="98" cy="112" rx="7" ry="5.5" fill="#fff1e6" stroke="#7c2d12" stroke-width="2.4"/>
+                    <ellipse cx="114" cy="106" rx="6.5" ry="5" fill="#fff1e6" stroke="#7c2d12" stroke-width="2.4"/>
+                    <path d="M158 76 Q168 82 166 94" fill="none" stroke="#fef08a" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M164 68 Q176 78 174 96" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" opacity="0.85"/>
+                    <path d="M26 30 L28 36 L34 38 L28 40 L26 46 L24 40 L18 38 L24 36 Z" fill="#fef08a"/>
+                    <path d="M154 34 L156 39 L161 41 L156 43 L154 48 L152 43 L147 41 L152 39 Z" fill="#fef08a"/>
+                    <path d="M148 136 L150 140 L154 142 L150 144 L148 148 L146 144 L142 142 L146 140 Z" fill="#7dd3fc"/>
+                </svg>
+            </div>
+        </div>`;
+    }
+
+    if (type === 'angel') {
+        // ファミコン風8ビットドット絵：羽を生やしてラッパを吹いて飛ぶ子供の天使
+        return `
+        <svg viewBox="0 0 24 24" shape-rendering="crispEdges" class="w-full h-full drop-shadow-[0_6px_18px_rgba(250,204,21,0.85)]">
+            <!-- キラキラ星＆音符（8bit） -->
+            <rect x="2" y="3" width="1" height="1" fill="#fef08a"/>
+            <rect x="1" y="4" width="3" height="1" fill="#facc15"/>
+            <rect x="2" y="5" width="1" height="1" fill="#fef08a"/>
+            <rect x="20" y="3" width="2" height="1" fill="#38bdf8"/>
+            <rect x="20" y="4" width="1" height="3" fill="#38bdf8"/>
+            <rect x="19" y="6" width="2" height="2" fill="#38bdf8"/>
+            <rect x="22" y="13" width="1" height="1" fill="#fef08a"/>
+            <rect x="21" y="14" width="3" height="1" fill="#facc15"/>
+            <rect x="22" y="15" width="1" height="1" fill="#fef08a"/>
+
+            <!-- 頭上の光輪（天使の輪） -->
+            <rect x="7" y="1" width="6" height="1" fill="#facc15"/>
+            <rect x="6" y="2" width="1" height="1" fill="#facc15"/>
+            <rect x="13" y="2" width="1" height="1" fill="#facc15"/>
+            <rect x="7" y="2" width="6" height="1" fill="#fef9c3"/>
+
+            <!-- 左の白い羽（大きく広げた翼） -->
+            <rect x="1" y="7" width="4" height="1" fill="#ffffff"/>
+            <rect x="1" y="8" width="6" height="1" fill="#ffffff"/>
+            <rect x="2" y="9" width="6" height="1" fill="#e0f2fe"/>
+            <rect x="3" y="10" width="5" height="1" fill="#ffffff"/>
+            <rect x="4" y="11" width="4" height="1" fill="#bae6fd"/>
+            <rect x="5" y="12" width="3" height="1" fill="#e0f2fe"/>
+
+            <!-- 金髪（ドット） -->
+            <rect x="7" y="4" width="6" height="1" fill="#f59e0b"/>
+            <rect x="6" y="5" width="8" height="2" fill="#facc15"/>
+            <rect x="6" y="7" width="2" height="2" fill="#f59e0b"/>
+            <rect x="13" y="7" width="1" height="1" fill="#f59e0b"/>
+
+            <!-- 顔（ドット肌色・目・ほっぺ） -->
+            <rect x="8" y="7" width="5" height="4" fill="#fed7aa"/>
+            <rect x="10" y="8" width="1" height="1" fill="#0f172a"/>
+            <rect x="12" y="8" width="1" height="1" fill="#0f172a"/>
+            <rect x="9" y="9" width="1" height="1" fill="#fb7185"/>
+
+            <!-- 黄金のラッパ（右向きに吹いている） -->
+            <rect x="13" y="9" width="4" height="2" fill="#eab308"/>
+            <rect x="17" y="8" width="2" height="4" fill="#facc15"/>
+            <rect x="19" y="7" width="2" height="6" fill="#fef08a"/>
+            <rect x="21" y="7" width="1" height="6" fill="#ca8a04"/>
+            <rect x="14" y="9" width="5" height="1" fill="#fef9c3"/>
+
+            <!-- 白いローブ（空を飛ぶポーズ） -->
+            <rect x="8" y="11" width="5" height="5" fill="#ffffff"/>
+            <rect x="7" y="13" width="6" height="4" fill="#f8fafc"/>
+            <rect x="6" y="15" width="6" height="3" fill="#e0f2fe"/>
+            <!-- 黄金の帯 -->
+            <rect x="8" y="13" width="5" height="1" fill="#facc15"/>
+            <!-- ラッパを支える手 -->
+            <rect x="12" y="11" width="3" height="1" fill="#fed7aa"/>
+            <!-- 浮いている小さな足 -->
+            <rect x="5" y="18" width="2" height="2" fill="#fed7aa"/>
+            <rect x="9" y="18" width="2" height="2" fill="#fed7aa"/>
+
+            <!-- 足元の雲（8bit） -->
+            <rect x="4" y="21" width="14" height="2" fill="#e0f2fe"/>
+            <rect x="6" y="20" width="10" height="1" fill="#ffffff"/>
+        </svg>`;
+    }
+    if (type === 'gambleman') {
+        // ルーレット＋株チャート＋仮想通貨をイメージしたギャンブルマン
+        return `
+        <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_20px_rgba(16,185,129,0.85)]">
+            <defs>
+                <radialGradient id="gmBg" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#065f46" stop-opacity="0.7"/>
+                    <stop offset="100%" stop-color="#020617" stop-opacity="0.9"/>
+                </radialGradient>
+            </defs>
+            <!-- 背景ルーレット盤 -->
+            <circle cx="90" cy="92" r="78" fill="url(#gmBg)" stroke="#facc15" stroke-width="5"/>
+            <circle cx="90" cy="92" r="66" fill="none" stroke="#dc2626" stroke-width="10" stroke-dasharray="17 17"/>
+            <circle cx="90" cy="92" r="66" fill="none" stroke="#0f172a" stroke-width="10" stroke-dasharray="17 17" stroke-dashoffset="17"/>
+            <circle cx="90" cy="92" r="56" fill="#064e3b" stroke="#fde047" stroke-width="3"/>
+
+            <!-- 右肩上がりの株価ネオンチャート -->
+            <polyline points="24,132 50,114 70,124 98,86 122,96 154,48" fill="none" stroke="#4ade80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            <polygon points="158,42 144,47 154,57" fill="#4ade80"/>
+            <!-- ローソク足アクセント -->
+            <rect x="46" y="106" width="8" height="20" rx="2" fill="#22c55e" stroke="#052e16" stroke-width="1.5"/>
+            <rect x="66" y="114" width="8" height="18" rx="2" fill="#ef4444" stroke="#450a0a" stroke-width="1.5"/>
+            <rect x="118" y="84" width="8" height="22" rx="2" fill="#22c55e" stroke="#052e16" stroke-width="1.5"/>
+
+            <!-- 投資家シルエット＆シルクハット -->
+            <path d="M52 170 C56 130 124 130 128 170 Z" fill="#1e293b" stroke="#0f172a" stroke-width="4"/>
+            <polygon points="84,132 96,132 94,166 90,172 86,166" fill="#ef4444"/>
+            <circle cx="90" cy="98" r="28" fill="#fed7aa" stroke="#0f172a" stroke-width="4"/>
+            <!-- シルクハット -->
+            <rect x="54" y="66" width="72" height="10" rx="5" fill="#0f172a" stroke="#facc15" stroke-width="2.5"/>
+            <rect x="64" y="34" width="52" height="34" rx="6" fill="#0f172a" stroke="#facc15" stroke-width="2.5"/>
+            <rect x="64" y="56" width="52" height="8" fill="#ef4444"/>
+            <!-- 怪しいサングラス＆ニヤリ笑み -->
+            <rect x="66" y="88" width="22" height="12" rx="3" fill="#020617" stroke="#facc15" stroke-width="2"/>
+            <rect x="92" y="88" width="22" height="12" rx="3" fill="#020617" stroke="#facc15" stroke-width="2"/>
+            <line x1="88" y1="93" x2="92" y2="93" stroke="#facc15" stroke-width="2.5"/>
+            <path d="M76 112 Q90 124 106 110" fill="none" stroke="#0f172a" stroke-width="3.8" stroke-linecap="round"/>
+
+            <!-- 仮想通貨コイン（左右に浮遊） -->
+            <circle cx="34" cy="54" r="20" fill="#f59e0b" stroke="#fef08a" stroke-width="3.5"/>
+            <text x="34" y="62" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-weight="900" font-size="24">₿</text>
+            <circle cx="148" cy="128" r="18" fill="#38bdf8" stroke="#e0f2fe" stroke-width="3"/>
+            <text x="148" y="135" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-weight="900" font-size="20">¥</text>
+        </svg>`;
+    }
+    if (type === 'jiji') {
+        // 巨大金庫をイメージした「ジジ」
+        return `
+        <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_20px_rgba(250,204,21,0.85)]">
+            <defs>
+                <linearGradient id="vaultBody" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#64748b"/>
+                    <stop offset="50%" stop-color="#334155"/>
+                    <stop offset="100%" stop-color="#1e293b"/>
+                </linearGradient>
+                <radialGradient id="goldShine" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#fef08a" stop-opacity="0.95"/>
+                    <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+                </radialGradient>
+            </defs>
+            <!-- 背後の黄金オーラ -->
+            <circle cx="90" cy="90" r="82" fill="url(#goldShine)" opacity="0.45"/>
+            <!-- 金庫の脚 -->
+            <rect x="34" y="152" width="22" height="16" rx="4" fill="#0f172a"/>
+            <rect x="124" y="152" width="22" height="16" rx="4" fill="#0f172a"/>
+            <!-- 金庫本体 -->
+            <rect x="24" y="24" width="132" height="134" rx="16" fill="url(#vaultBody)" stroke="#0f172a" stroke-width="6"/>
+            <!-- 内扉枠 -->
+            <rect x="38" y="38" width="104" height="106" rx="10" fill="#475569" stroke="#cbd5e1" stroke-width="3.5"/>
+            <!-- ヒンジ（蝶番） -->
+            <rect x="20" y="48" width="12" height="22" rx="4" fill="#94a3b8" stroke="#0f172a" stroke-width="3"/>
+            <rect x="20" y="110" width="12" height="22" rx="4" fill="#94a3b8" stroke="#0f172a" stroke-width="3"/>
+            <!-- ジジの渋い眉＆目（金庫上部にコミカル配置） -->
+            <path d="M52 54 Q66 48 76 58" fill="none" stroke="#f8fafc" stroke-width="5.5" stroke-linecap="round"/>
+            <path d="M128 54 Q114 48 104 58" fill="none" stroke="#f8fafc" stroke-width="5.5" stroke-linecap="round"/>
+            <circle cx="66" cy="64" r="5" fill="#0f172a"/>
+            <circle cx="114" cy="64" r="5" fill="#0f172a"/>
+            <!-- 黄金のダイヤルハンドル -->
+            <circle cx="90" cy="102" r="28" fill="#1e293b" stroke="#facc15" stroke-width="6"/>
+            <circle cx="90" cy="102" r="10" fill="#facc15" stroke="#0f172a" stroke-width="3"/>
+            <line x1="90" y1="74" x2="90" y2="130" stroke="#fde047" stroke-width="5" stroke-linecap="round"/>
+            <line x1="62" y1="102" x2="118" y2="102" stroke="#fde047" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="90" cy="102" r="6" fill="#0f172a"/>
+            <!-- 溢れ出す10億円の札束＆金貨 -->
+            <rect x="116" y="128" width="44" height="24" rx="4" fill="#22c55e" stroke="#052e16" stroke-width="3" transform="rotate(-12 138 140)"/>
+            <rect x="132" y="128" width="10" height="24" fill="#fef08a" transform="rotate(-12 138 140)"/>
+            <circle cx="42" cy="144" r="12" fill="#facc15" stroke="#92400e" stroke-width="3"/>
+            <text x="42" y="149" text-anchor="middle" fill="#78350f" font-family="sans-serif" font-weight="900" font-size="14">¥</text>
+        </svg>`;
+    }
+    if (type === 'kage') {
+        return `
+        <div class="w-full h-full flex items-end justify-center">
+            <img src="KAGE.webp" alt="" class="w-full h-full max-w-[168px] max-h-[168px] object-cover object-top rounded-full border-4 border-rose-600 bg-slate-950 shadow-[0_6px_24px_rgba(225,29,72,0.85)]" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='block';" />
+            <div style="display:none;" class="w-full h-full">
+                <svg viewBox="0 0 200 200" class="w-full h-full drop-shadow-[0_6px_20px_rgba(225,29,72,0.85)]">
+                    <defs>
+                        <radialGradient id="kageBgAura" cx="50%" cy="46%" r="50%">
+                            <stop offset="0%" stop-color="#9f1239" stop-opacity="0.45"/>
+                            <stop offset="65%" stop-color="#1e1b4b" stop-opacity="0.28"/>
+                            <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+                        </radialGradient>
+                        <radialGradient id="kageEyeCore" cx="50%" cy="50%" r="52%">
+                            <stop offset="0%" stop-color="#fff7ed"/>
+                            <stop offset="35%" stop-color="#ff3b30"/>
+                            <stop offset="80%" stop-color="#dc2626"/>
+                            <stop offset="100%" stop-color="#7f1d1d"/>
+                        </radialGradient>
+                        <linearGradient id="kageSmoke" x1="0%" y1="100%" x2="0%" y2="0%">
+                            <stop offset="0%" stop-color="#52525b" stop-opacity="0.55"/>
+                            <stop offset="60%" stop-color="#27272a" stop-opacity="0.32"/>
+                            <stop offset="100%" stop-color="#09090b" stop-opacity="0"/>
+                        </linearGradient>
+                        <filter id="kageRedGlow" x="-40%" y="-40%" width="180%" height="180%">
+                            <feGaussianBlur stdDeviation="3.2" result="blur"/>
+                            <feMerge>
+                                <feMergeNode in="blur"/>
+                                <feMergeNode in="SourceGraphic"/>
+                            </feMerge>
+                        </filter>
+                    </defs>
+
+                    <circle cx="100" cy="96" r="88" fill="url(#kageBgAura)"/>
+                    <path d="M34 142 C18 118 26 96 18 74 C28 84 36 74 34 54 C42 74 36 96 46 118 Z" fill="url(#kageSmoke)"/>
+                    <path d="M166 144 C182 118 174 90 182 64 C172 78 164 68 166 44 C156 68 164 96 154 120 Z" fill="url(#kageSmoke)"/>
+                    <circle cx="38" cy="54" r="1.8" fill="#18181b"/>
+                    <circle cx="26" cy="86" r="1.4" fill="#27272a"/>
+                    <circle cx="164" cy="48" r="2.0" fill="#18181b"/>
+                    <circle cx="176" cy="82" r="1.5" fill="#27272a"/>
+
+                    <path d="M100 18 C64 18 46 42 40 72 C32 104 14 114 10 134 C22 128 32 124 38 116 C28 136 16 150 18 168 C28 156 38 144 46 134 C40 154 34 170 42 186 C52 172 58 154 64 142 L136 142 C142 154 148 172 158 186 C166 170 160 154 154 134 C162 144 172 156 182 168 C184 150 172 136 162 116 C168 124 178 128 190 134 C186 114 168 104 160 72 C154 42 136 18 100 18 Z" fill="#060609" stroke="#18181b" stroke-width="2"/>
+                    <path d="M88 112 L88 126 C68 130 58 144 52 194 L148 194 C142 144 132 130 112 126 L112 112 Z" fill="#050507" stroke="#27272a" stroke-width="1.6"/>
+                    <path d="M68 146 Q100 138 132 146" fill="none" stroke="#27272a" stroke-width="1.4" opacity="0.65"/>
+                    <path d="M64 62 C64 94 78 116 100 118 C122 116 136 94 136 62 C136 38 120 26 100 26 C80 26 64 38 64 62 Z" fill="#040406"/>
+                    <path d="M64 46 C58 64 58 88 64 114 L73 108 C69 88 70 68 72 52 Z" fill="#09090d" stroke="#27272a" stroke-width="1"/>
+                    <path d="M136 46 C142 64 142 88 136 114 L127 108 C131 88 130 68 128 52 Z" fill="#09090d" stroke="#27272a" stroke-width="1"/>
+                    <path d="M63 58 C65 30 80 20 100 20 C120 20 135 30 137 58 C130 62 124 62 119 59 L117 65 L112 60 C107 64 102 64 98 60 L95 66 L90 61 C84 64 78 64 73 59 L70 64 Z" fill="#09090d" stroke="#27272a" stroke-width="1.2"/>
+
+                    <path d="M72 34 C82 26 118 26 128 34" fill="none" stroke="#52525b" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
+                    <path d="M56 78 C46 96 34 108 24 118" fill="none" stroke="#3f3f46" stroke-width="1.5" stroke-linecap="round" opacity="0.5"/>
+                    <path d="M144 78 C154 96 166 108 176 118" fill="none" stroke="#3f3f46" stroke-width="1.5" stroke-linecap="round" opacity="0.5"/>
+
+                    <g filter="url(#kageRedGlow)">
+                        <path d="M72 72 Q84 70 93 80 Q82 87 72 78 Z" fill="url(#kageEyeCore)"/>
+                        <path d="M128 72 Q116 70 107 80 Q118 87 128 78 Z" fill="url(#kageEyeCore)"/>
+                        <path d="M124 74 C132 70 137 62 146 56 C141 66 138 72 128 77 Z" fill="#ef4444" opacity="0.82"/>
+                    </g>
+                    <circle cx="84" cy="78" r="2.2" fill="#ffffff" opacity="0.9"/>
+                    <circle cx="116" cy="78" r="2.2" fill="#ffffff" opacity="0.9"/>
+
+                    <g filter="url(#kageRedGlow)">
+                        <path d="M76 92 Q100 114 124 92 Q100 103 76 92 Z" fill="#ef4444"/>
+                    </g>
+                    <path d="M81 96 L85 101 L89 98 L93 104 L97 99 L100 105 L103 99 L107 104 L111 98 L115 101 L119 96" fill="none" stroke="#1c0508" stroke-width="1.7" stroke-linejoin="miter"/>
+                </svg>
+            </div>
+        </div>`;
+    }
+    if (type === 'homunculus') {
+        return `
+        <div class="w-full h-full flex items-end justify-center">
+            <img src="flask.jpeg" alt="" class="w-full h-full max-w-[168px] max-h-[168px] object-cover object-center rounded-full border-4 border-purple-400 bg-slate-950 shadow-[0_6px_22px_rgba(168,85,247,0.85)]" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='block';" />
+            <div style="display:none;" class="w-full h-full">
+                <svg viewBox="0 0 400 460" class="w-full h-full drop-shadow-[0_0_24px_rgba(168,85,247,0.85)]">
+                    <defs>
+                        <radialGradient id="flaskGlow" cx="50%" cy="62%" r="46%">
+                            <stop offset="0%" stop-color="#c084fc" stop-opacity="0.45"/>
+                            <stop offset="65%" stop-color="#581c87" stop-opacity="0.28"/>
+                            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.65"/>
+                        </radialGradient>
+                        <linearGradient id="corkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="#92400e"/>
+                            <stop offset="50%" stop-color="#d97706"/>
+                            <stop offset="100%" stop-color="#78350f"/>
+                        </linearGradient>
+                        <radialGradient id="eyeIris" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stop-color="#ef4444"/>
+                            <stop offset="65%" stop-color="#b91c1c"/>
+                            <stop offset="100%" stop-color="#450a0a"/>
+                        </radialGradient>
+                    </defs>
+                    <path d="M162 28 L238 28 L230 92 L170 92 Z" fill="url(#corkGrad)" stroke="#1e293b" stroke-width="7" stroke-linejoin="round"/>
+                    <line x1="176" y1="44" x2="196" y2="44" stroke="#451a03" stroke-width="4" stroke-linecap="round" opacity="0.5"/>
+                    <line x1="204" y1="64" x2="222" y2="64" stroke="#451a03" stroke-width="4" stroke-linecap="round" opacity="0.5"/>
+                    <path d="M156 84 L244 84 L244 104 L232 104 L232 162 C304 186 336 254 328 326 C320 398 266 436 200 436 C134 436 80 398 72 326 C64 254 96 186 168 162 L168 104 L156 104 Z" fill="url(#flaskGlow)" stroke="#e2e8f0" stroke-width="9" stroke-linejoin="round"/>
+                    <rect x="148" y="78" width="104" height="22" rx="11" fill="rgba(226,232,240,0.35)" stroke="#f8fafc" stroke-width="7"/>
+                    <g id="creature">
+                        <ellipse cx="200" cy="306" rx="86" ry="92" fill="#020617" opacity="0.35"/>
+                        <path d="M138 308 C108 304 92 276 96 248 C98 236 108 236 110 248 C111 258 114 260 117 244 C119 234 128 236 128 250 C128 260 132 262 135 250 C138 240 146 244 144 260 C142 276 146 290 156 298 Z" fill="#09090b" stroke="#000000" stroke-width="4" stroke-linejoin="round"/>
+                        <path d="M262 308 C292 304 308 276 304 248 C302 236 292 236 290 248 C289 258 286 260 283 244 C281 234 272 236 272 250 C272 260 268 262 265 250 C262 240 254 244 256 260 C258 276 254 290 244 298 Z" fill="#09090b" stroke="#000000" stroke-width="4" stroke-linejoin="round"/>
+                        <path d="M200 206 C246 206 274 244 272 296 C271 334 258 364 242 384 C232 372 224 396 210 398 C198 400 194 378 184 394 C170 392 162 368 152 380 C134 360 128 328 128 296 C126 244 154 206 200 206 Z" fill="#09090b" stroke="#000000" stroke-width="5" stroke-linejoin="round"/>
+                        <path d="M168 214 Q158 190 176 202 Q194 176 206 198 Q228 182 232 214" fill="#09090b"/>
+                        <ellipse cx="200" cy="276" rx="34" ry="26" fill="#f8fafc" stroke="#000000" stroke-width="5"/>
+                        <circle cx="200" cy="276" r="17" fill="url(#eyeIris)" stroke="#450a0a" stroke-width="2.5"/>
+                        <ellipse cx="200" cy="276" rx="5" ry="12" fill="#020617"/>
+                        <circle cx="192" cy="268" r="5" fill="#ffffff"/>
+                        <circle cx="208" cy="283" r="2.5" fill="#fecaca"/>
+                        <path d="M150 326 Q200 364 250 326 Q200 344 150 326 Z" fill="#f8fafc" stroke="#000000" stroke-width="4" stroke-linejoin="round"/>
+                        <line x1="168" y1="328" x2="164" y2="345" stroke="#000000" stroke-width="3.5" stroke-linecap="round"/>
+                        <line x1="184" y1="334" x2="182" y2="352" stroke="#000000" stroke-width="3.5" stroke-linecap="round"/>
+                        <line x1="200" y1="336" x2="200" y2="355" stroke="#000000" stroke-width="3.5" stroke-linecap="round"/>
+                        <line x1="216" y1="334" x2="218" y2="352" stroke="#000000" stroke-width="3.5" stroke-linecap="round"/>
+                        <line x1="232" y1="328" x2="236" y2="345" stroke="#000000" stroke-width="3.5" stroke-linecap="round"/>
+                    </g>
+                    <path d="M114 242 C100 282 100 338 122 376" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round" opacity="0.48"/>
+                    <path d="M126 212 C121 220 118 226 116 232" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" opacity="0.55"/>
+                    <path d="M292 264 C302 296 300 334 286 364" fill="none" stroke="#e9d5ff" stroke-width="6" stroke-linecap="round" opacity="0.32"/>
+                </svg>
+            </div>
+        </div>`;
+    }
+    if (type === 'matia') {
+        return `
+        <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_16px_rgba(234,88,12,0.75)]">
+            <path d="M132 158 Q166 146 158 112" fill="none" stroke="#1e293b" stroke-width="14" stroke-linecap="round"/>
+            <path d="M150 132 Q161 122 158 112" fill="none" stroke="#d97706" stroke-width="12" stroke-linecap="round"/>
+            <path d="M46 175 C50 124 130 124 134 175 Z" fill="#fffbf5" stroke="#0f172a" stroke-width="5"/>
+            <path d="M51 154 C62 140 78 148 74 172 L47 172 Z" fill="#d97706"/>
+            <path d="M110 144 C122 142 132 152 133 172 L106 172 Z" fill="#1e293b"/>
+            <polygon points="48,70 40,22 78,48" fill="#d97706" stroke="#0f172a" stroke-width="4.5" stroke-linejoin="round"/>
+            <polygon points="52,58 47,34 68,49" fill="#fda4af"/>
+            <polygon points="132,70 140,22 102,48" fill="#1e293b" stroke="#0f172a" stroke-width="4.5" stroke-linejoin="round"/>
+            <polygon points="128,58 133,34 112,49" fill="#fda4af"/>
+            <ellipse cx="90" cy="86" rx="46" ry="42" fill="#fffbf5" stroke="#0f172a" stroke-width="5"/>
+            <path d="M47 76 C50 50 74 44 88 46 C84 62 66 72 47 76 Z" fill="#d97706"/>
+            <path d="M133 78 C130 50 108 44 96 46 C100 64 116 74 133 78 Z" fill="#1e293b"/>
+            <rect x="60" y="123" width="60" height="10" rx="5" fill="#ef4444" stroke="#0f172a" stroke-width="3"/>
+            <circle cx="90" cy="135" r="8.5" fill="#facc15" stroke="#0f172a" stroke-width="3"/>
+            <line x1="85" y1="136" x2="95" y2="136" stroke="#0f172a" stroke-width="2"/>
+            <path d="M58 84 Q71 79 83 85 Q71 95 58 84 Z" fill="#fef08a" stroke="#0f172a" stroke-width="2.8"/>
+            <ellipse cx="73" cy="86" rx="2.8" ry="6.2" fill="#0f172a"/>
+            <circle cx="71.5" cy="83.5" r="1.4" fill="#ffffff"/>
+            <path d="M55 81 Q70 79 85 85" fill="none" stroke="#0f172a" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M97 85 Q109 79 122 84 Q109 95 97 85 Z" fill="#fef08a" stroke="#0f172a" stroke-width="2.8"/>
+            <ellipse cx="111" cy="86" rx="2.8" ry="6.2" fill="#0f172a"/>
+            <circle cx="109.5" cy="83.5" r="1.4" fill="#ffffff"/>
+            <path d="M95 85 Q110 79 125 81" fill="none" stroke="#0f172a" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M58 74 Q70 72 82 76" fill="none" stroke="#0f172a" stroke-width="3" stroke-linecap="round"/>
+            <path d="M98 75 Q111 67 123 72" fill="none" stroke="#0f172a" stroke-width="3" stroke-linecap="round"/>
+            <polygon points="86,94 94,94 90,98.5" fill="#fb7185" stroke="#0f172a" stroke-width="1.5"/>
+            <line x1="90" y1="98.5" x2="90" y2="105" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+            <path d="M73 105 Q92 110 112 97" fill="none" stroke="#0f172a" stroke-width="3.8" stroke-linecap="round"/>
+            <path d="M109 95 Q114 96 114 101" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+            <polygon points="101,103 105,110 108,100" fill="#ffffff" stroke="#0f172a" stroke-width="2" stroke-linejoin="round"/>
+            <line x1="34" y1="88" x2="52" y2="91" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+            <line x1="32" y1="98" x2="52" y2="98" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+            <line x1="146" y1="88" x2="128" y2="91" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+            <line x1="148" y1="98" x2="128" y2="98" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>`;
+    }
+    if (type === 'bonby') {
+        return `
+        <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_16px_rgba(250,204,21,0.75)]">
+            <path d="M26 52 Q18 42 28 36 Q35 30 42 38 Q48 44 38 52 L44 58 L32 54 Z" fill="#f8fafc" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="round"/>
+            <path d="M154 52 Q162 42 152 36 Q145 30 138 38 Q132 44 142 52 L136 58 L148 54 Z" fill="#f8fafc" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="round"/>
+            <path d="M40 112 Q24 114 23 94" fill="none" stroke="#0f172a" stroke-width="15" stroke-linecap="round"/>
+            <path d="M40 112 Q24 114 23 94" fill="none" stroke="#facc15" stroke-width="8.5" stroke-linecap="round"/>
+            <circle cx="23" cy="91" r="10.5" fill="#facc15" stroke="#0f172a" stroke-width="3.8"/>
+            <path d="M18 90 Q23 86 28 90" fill="none" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+            <path d="M140 110 Q158 116 149 136" fill="none" stroke="#0f172a" stroke-width="15" stroke-linecap="round"/>
+            <path d="M140 110 Q158 116 149 136" fill="none" stroke="#facc15" stroke-width="8.5" stroke-linecap="round"/>
+            <circle cx="147" cy="137" r="9.5" fill="#facc15" stroke="#0f172a" stroke-width="3.8"/>
+            <circle cx="90" cy="96" r="56" fill="#facc15" stroke="#0f172a" stroke-width="5.5"/>
+            <path d="M48 64 Q60 47 82 45" fill="none" stroke="#fef9c3" stroke-width="7" stroke-linecap="round" opacity="0.8"/>
+            <path d="M46 126 Q90 154 134 126" fill="none" stroke="#eab308" stroke-width="7" stroke-linecap="round" opacity="0.6"/>
+            <path d="M119 56 Q123 62 118 65 M128 54 Q124 60 129 63 M120 69 Q124 64 129 68" fill="none" stroke="#ef4444" stroke-width="3.2" stroke-linecap="round"/>
+            <ellipse cx="56" cy="116" rx="10" ry="6" fill="#fb7185" opacity="0.7"/>
+            <ellipse cx="124" cy="116" rx="10" ry="6" fill="#fb7185" opacity="0.7"/>
+            <ellipse cx="67" cy="92" rx="13" ry="12" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+            <circle cx="71" cy="93" r="6" fill="#0f172a"/>
+            <circle cx="69" cy="90.5" r="2.2" fill="#ffffff"/>
+            <ellipse cx="113" cy="92" rx="13" ry="12" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+            <circle cx="109" cy="93" r="6" fill="#0f172a"/>
+            <circle cx="107" cy="90.5" r="2.2" fill="#ffffff"/>
+            <path d="M51 74 L81 84" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round"/>
+            <path d="M129 74 L99 84" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round"/>
+            <line x1="32" y1="88" x2="46" y2="90" stroke="#0f172a" stroke-width="6.5" stroke-linecap="round"/>
+            <line x1="148" y1="88" x2="134" y2="90" stroke="#0f172a" stroke-width="6.5" stroke-linecap="round"/>
+            <circle cx="67" cy="93" r="20" fill="rgba(255,255,255,0.16)" stroke="#1e293b" stroke-width="6.5"/>
+            <circle cx="113" cy="93" r="20" fill="rgba(255,255,255,0.16)" stroke="#1e293b" stroke-width="6.5"/>
+            <path d="M87 92 Q90 88 93 92" fill="none" stroke="#1e293b" stroke-width="6" stroke-linecap="round"/>
+            <path d="M55 83 Q60 79 65 81" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" opacity="0.8"/>
+            <path d="M101 83 Q106 79 111 81" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" opacity="0.8"/>
+            <path d="M74 126 Q90 116 106 126 Q90 132 74 126 Z" fill="#ffffff" stroke="#0f172a" stroke-width="3.5" stroke-linejoin="round"/>
+            <line x1="78" y1="125" x2="102" y2="125" stroke="#0f172a" stroke-width="2"/>
+        </svg>`;
+    }
+    if (type === 'king') {
+        return `
+        <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_18px_rgba(147,51,234,0.85)]">
+            <path d="M36 108 Q25 124 27 148" fill="none" stroke="#0f172a" stroke-width="15" stroke-linecap="round"/>
+            <path d="M36 108 Q25 124 27 148" fill="none" stroke="#7e22ce" stroke-width="8.5" stroke-linecap="round"/>
+            <ellipse cx="27" cy="151" rx="8.5" ry="10" fill="#7e22ce" stroke="#0f172a" stroke-width="3.5"/>
+            <path d="M144 108 Q155 124 153 148" fill="none" stroke="#0f172a" stroke-width="15" stroke-linecap="round"/>
+            <path d="M144 108 Q155 124 153 148" fill="none" stroke="#7e22ce" stroke-width="8.5" stroke-linecap="round"/>
+            <ellipse cx="153" cy="151" rx="8.5" ry="10" fill="#7e22ce" stroke="#0f172a" stroke-width="3.5"/>
+            <circle cx="90" cy="96" r="56" fill="#7e22ce" stroke="#0f172a" stroke-width="5.5"/>
+            <path d="M48 64 Q60 47 82 45" fill="none" stroke="#d8b4fe" stroke-width="7" stroke-linecap="round" opacity="0.65"/>
+            <path d="M46 126 Q90 154 134 126" fill="none" stroke="#581c87" stroke-width="7" stroke-linecap="round" opacity="0.65"/>
+            <path d="M55 72 Q68 69 78 65" fill="none" stroke="#0f172a" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M125 72 Q112 69 102 65" fill="none" stroke="#0f172a" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M54 93 L81 93 A13.5 11 0 0 1 54 93 Z" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+            <circle cx="67" cy="96" r="5" fill="#0f172a"/>
+            <circle cx="65.5" cy="94.5" r="1.8" fill="#ffffff"/>
+            <line x1="53" y1="93" x2="82" y2="93" stroke="#0f172a" stroke-width="4.2" stroke-linecap="round"/>
+            <path d="M56 107 Q67 111 78 107" fill="none" stroke="#3b0764" stroke-width="2" stroke-linecap="round"/>
+            <path d="M99 93 L126 93 A13.5 11 0 0 1 99 93 Z" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+            <circle cx="113" cy="96" r="5" fill="#0f172a"/>
+            <circle cx="111.5" cy="94.5" r="1.8" fill="#ffffff"/>
+            <line x1="98" y1="93" x2="127" y2="93" stroke="#0f172a" stroke-width="4.2" stroke-linecap="round"/>
+            <path d="M102 107 Q113 111 124 107" fill="none" stroke="#3b0764" stroke-width="2" stroke-linecap="round"/>
+            <line x1="32" y1="88" x2="46" y2="90" stroke="#0f172a" stroke-width="6.5" stroke-linecap="round"/>
+            <line x1="148" y1="88" x2="134" y2="90" stroke="#0f172a" stroke-width="6.5" stroke-linecap="round"/>
+            <circle cx="67" cy="93" r="20" fill="rgba(216,180,254,0.16)" stroke="#1e293b" stroke-width="6.5"/>
+            <circle cx="113" cy="93" r="20" fill="rgba(216,180,254,0.16)" stroke="#1e293b" stroke-width="6.5"/>
+            <path d="M87 92 Q90 88 93 92" fill="none" stroke="#1e293b" stroke-width="6" stroke-linecap="round"/>
+            <path d="M55 83 Q60 79 65 81" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" opacity="0.65"/>
+            <path d="M101 83 Q106 79 111 81" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" opacity="0.65"/>
+            <path d="M77 128 Q90 116 103 128 Q90 125 77 128 Z" fill="#1e1b4b" stroke="#0f172a" stroke-width="3.2" stroke-linejoin="round"/>
+            <path d="M84 134 Q90 132 96 134" fill="none" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>`;
+    }
+    if (type === 'president_happy' || type === 'president_panic') {
+        const isPanic = (type === 'president_panic');
+        return `
+        <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]">
+            <path d="M38 175 C42 128 64 118 90 118 C116 118 138 128 142 175 Z" fill="${suitColor}" stroke="#0f172a" stroke-width="5"/>
+            <polygon points="78,120 102,120 90,152" fill="#ffffff"/>
+            <polygon points="86,124 94,124 96,158 90,166 84,158" fill="#facc15" stroke="#0f172a" stroke-width="2.5"/>
+            <circle cx="90" cy="78" r="42" fill="#fed7aa" stroke="#0f172a" stroke-width="5"/>
+            <path d="M48 70 C50 30 130 30 132 70 C118 54 62 54 48 70 Z" fill="#1e293b" stroke="#0f172a" stroke-width="4"/>
+            <rect x="56" y="42" width="68" height="16" rx="8" fill="#38bdf8" stroke="#0f172a" stroke-width="3.5"/>
+            <rect x="64" y="46" width="22" height="5" rx="2.5" fill="#e0f2fe"/>
+            ${isPanic ? `
+                <circle cx="74" cy="80" r="8" fill="#fff" stroke="#0f172a" stroke-width="3"/>
+                <circle cx="74" cy="80" r="2.5" fill="#0f172a"/>
+                <circle cx="106" cy="80" r="8" fill="#fff" stroke="#0f172a" stroke-width="3"/>
+                <circle cx="106" cy="80" r="2.5" fill="#0f172a"/>
+                <ellipse cx="90" cy="102" rx="12" ry="9" fill="#ef4444" stroke="#0f172a" stroke-width="3"/>
+                <path d="M126 60 Q135 72 126 80 Q118 72 126 60 Z" fill="#38bdf8" stroke="#0f172a" stroke-width="2.5"/>
+            ` : `
+                <path d="M64 80 Q74 68 84 80" fill="none" stroke="#0f172a" stroke-width="5" stroke-linecap="round"/>
+                <path d="M96 80 Q106 68 116 80" fill="none" stroke="#0f172a" stroke-width="5" stroke-linecap="round"/>
+                <path d="M72 95 Q90 115 108 95 Z" fill="#ef4444" stroke="#0f172a" stroke-width="3.5"/>
+                <circle cx="62" cy="92" r="6" fill="#fb7185" opacity="0.65"/>
+                <circle cx="118" cy="92" r="6" fill="#fb7185" opacity="0.65"/>
+            `}
+        </svg>`;
+    }
+    // デフォルト（guide：進行・決算・案内担当 AKARI）
+    return `
+    <div class="w-full h-full flex items-end justify-center">
+        <img src="AKARI.jpg" alt="" class="w-full h-full max-w-[168px] max-h-[168px] object-cover object-top rounded-full border-4 border-amber-300 bg-slate-950 shadow-[0_6px_18px_rgba(251,191,36,0.75)]" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='block';" />
+        <div style="display:none;" class="w-full h-full">
+            <svg viewBox="0 0 180 180" class="w-full h-full drop-shadow-[0_6px_16px_rgba(251,191,36,0.65)]">
+                <path d="M24 176 C22 140 34 118 52 114 L60 176 Z" fill="#27272a" stroke="#0f172a" stroke-width="4" stroke-linejoin="round"/>
+                <path d="M40 76 C36 30 62 12 90 12 C118 12 144 30 140 76 C142 104 134 118 124 122 L56 122 C46 118 38 104 40 76 Z" fill="#2b2e3b" stroke="#0f172a" stroke-width="4.5" stroke-linejoin="round"/>
+                <path d="M48 118 Q90 106 132 118 L138 134 Q90 124 42 134 Z" fill="#555b3c" stroke="#0f172a" stroke-width="4" stroke-linejoin="round"/>
+                <path d="M36 176 C40 132 56 118 90 118 C124 118 140 132 144 176 Z" fill="#6b704b" stroke="#0f172a" stroke-width="4.5" stroke-linejoin="round"/>
+                <path d="M68 118 L112 118 L110 176 L70 176 Z" fill="#f5efe6" stroke="#0f172a" stroke-width="3.5"/>
+                <path d="M74 122 Q90 130 106 122" fill="none" stroke="#d6cec2" stroke-width="3" stroke-linecap="round"/>
+                <path d="M84 134 Q90 142 84 150 Q90 158 84 166" fill="none" stroke="#d6cec2" stroke-width="2.5" stroke-linecap="round"/>
+                <path d="M96 134 Q90 142 96 150 Q90 158 96 166" fill="none" stroke="#d6cec2" stroke-width="2.5" stroke-linecap="round"/>
+                <path d="M68 120 L65 176" fill="none" stroke="#454a30" stroke-width="3"/>
+                <path d="M112 120 L115 176" fill="none" stroke="#454a30" stroke-width="3"/>
+                <path d="M53 121 L47 166" fill="none" stroke="#18181b" stroke-width="9" stroke-linecap="round"/>
+                <rect x="44" y="142" width="11" height="7" rx="1.5" fill="#52525b" stroke="#0f172a" stroke-width="1.8"/>
+                <polygon points="94,136 132,142 125,176 88,176" fill="#94a3b8" stroke="#0f172a" stroke-width="3" stroke-linejoin="round"/>
+                <polygon points="98,139 135,145 129,176 92,176" fill="#f8fafc" stroke="#0f172a" stroke-width="3" stroke-linejoin="round"/>
+                <ellipse cx="94" cy="158" rx="9" ry="7" fill="#fde2cc" stroke="#0f172a" stroke-width="2.8"/>
+                <path d="M56 154 L86 156 L86 169 L56 168 Z" fill="#6b704b" stroke="#0f172a" stroke-width="3.5" stroke-linejoin="round"/>
+                <rect x="81" y="154" width="7" height="14" rx="2" fill="#f5efe6" stroke="#0f172a" stroke-width="2.2"/>
+                <rect x="81" y="106" width="18" height="16" rx="6" fill="#fbd7bd" stroke="#0f172a" stroke-width="3"/>
+                <ellipse cx="126" cy="84" rx="6" ry="9" fill="#fde2cc" stroke="#0f172a" stroke-width="3"/>
+                <path d="M54 74 C54 46 126 46 126 74 C126 102 108 114 90 114 C72 114 54 102 54 74 Z" fill="#fde2cc" stroke="#0f172a" stroke-width="4"/>
+                <ellipse cx="70" cy="93" rx="10" ry="5.5" fill="#fb7185" opacity="0.45"/>
+                <ellipse cx="110" cy="93" rx="10" ry="5.5" fill="#fb7185" opacity="0.45"/>
+                <ellipse cx="73" cy="83" rx="8.5" ry="7.5" fill="#ffffff" stroke="#0f172a" stroke-width="2.2"/>
+                <circle cx="74" cy="83.5" r="5.5" fill="#6d4c3d"/>
+                <circle cx="74" cy="84" r="2.8" fill="#291810"/>
+                <circle cx="71.5" cy="81" r="2" fill="#ffffff"/>
+                <path d="M64 78 Q73 73 82 78" fill="none" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round"/>
+                <ellipse cx="107" cy="83" rx="8.5" ry="7.5" fill="#ffffff" stroke="#0f172a" stroke-width="2.2"/>
+                <circle cx="106" cy="83.5" r="5.5" fill="#6d4c3d"/>
+                <circle cx="106" cy="84" r="2.8" fill="#291810"/>
+                <circle cx="103.5" cy="81" r="2" fill="#ffffff"/>
+                <path d="M98 78 Q107 73 116 78" fill="none" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round"/>
+                <path d="M63 70 Q72 67 80 70" fill="none" stroke="#2b2e3b" stroke-width="2.5" stroke-linecap="round"/>
+                <path d="M100 70 Q108 67 117 70" fill="none" stroke="#2b2e3b" stroke-width="2.5" stroke-linecap="round"/>
+                <path d="M84 100 Q90 104 96 100" fill="none" stroke="#881337" stroke-width="2.6" stroke-linecap="round"/>
+                <circle cx="73" cy="84" r="13.5" fill="rgba(255,255,255,0.14)" stroke="#1e293b" stroke-width="3.8"/>
+                <circle cx="107" cy="84" r="13.5" fill="rgba(255,255,255,0.14)" stroke="#1e293b" stroke-width="3.8"/>
+                <path d="M86.5 83 Q90 80 93.5 83" fill="none" stroke="#1e293b" stroke-width="3.5" stroke-linecap="round"/>
+                <line x1="56" y1="81" x2="60" y2="82" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+                <line x1="120" y1="82" x2="125" y2="80" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+                <path d="M46 66 C48 30 72 18 90 18 C114 18 134 34 134 70 C128 56 122 52 114 58 C108 50 96 58 84 64 C74 58 64 62 56 72 C52 68 48 68 46 66 Z" fill="#2b2e3b" stroke="#0f172a" stroke-width="4" stroke-linejoin="round"/>
+                <path d="M62 34 Q78 24 102 28" fill="none" stroke="#64748b" stroke-width="4" stroke-linecap="round" opacity="0.65"/>
+                <path d="M46 62 Q43 86 52 108" fill="none" stroke="#0f172a" stroke-width="4" stroke-linecap="round"/>
+                <path d="M134 64 Q138 88 128 110" fill="none" stroke="#0f172a" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+        </div>
+    </div>`;
+}
+
+/**
+ * ==========================================
+ * 4. 立体キューブ型サイコロSVG生成（黒に赤字・1〜10対応）
+ * ==========================================
+ */
+function getDiceSVG(value, { size = 104, rolling = false, tilt = 0, bounceY = 0, uid = '0' } = {}) {
+    const valStr = String(value);
+    const isTwoDigit = valStr.length >= 2;
+    const fontSize = isTwoDigit ? 40 : 48;
+    const isMax = Number(value) === 10 && !rolling;
+    const rimColor = isMax ? '#f87171' : '#dc2626';
+    const textFill = isMax ? '#ff2e4c' : '#ef4444';
+    const glowCss = rolling
+        ? 'drop-shadow(0 6px 10px rgba(0,0,0,0.85))'
+        : (isMax
+            ? 'drop-shadow(0 0 18px rgba(239,68,68,0.95)) drop-shadow(0 6px 12px rgba(0,0,0,0.9))'
+            : 'drop-shadow(0 0 10px rgba(220,38,38,0.55)) drop-shadow(0 6px 12px rgba(0,0,0,0.85))');
+
+    return `
+    <div style="width:${size}px;height:${size}px;transform:translateY(${bounceY}px) rotate(${tilt}deg);transition:transform 65ms ease-out;filter:${glowCss};" class="inline-flex items-center justify-center shrink-0 select-none">
+        <svg viewBox="0 0 120 120" class="w-full h-full overflow-visible">
+            <defs>
+                <linearGradient id="diceTop_${uid}" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#3f3f46"/>
+                    <stop offset="100%" stop-color="#18181b"/>
+                </linearGradient>
+                <linearGradient id="diceSide_${uid}" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#18181b"/>
+                    <stop offset="100%" stop-color="#050507"/>
+                </linearGradient>
+                <linearGradient id="diceFace_${uid}" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#27272a"/>
+                    <stop offset="45%" stop-color="#111115"/>
+                    <stop offset="100%" stop-color="#050507"/>
+                </linearGradient>
+                <radialGradient id="diceInner_${uid}" cx="35%" cy="28%" r="72%">
+                    <stop offset="0%" stop-color="#ffffff" stop-opacity="0.14"/>
+                    <stop offset="55%" stop-color="#ffffff" stop-opacity="0.02"/>
+                    <stop offset="100%" stop-color="#000000" stop-opacity="0.35"/>
+                </radialGradient>
+            </defs>
+
+            <path d="M18 26 L34 10 Q38 6 44 6 L100 6 Q108 6 110 12 L94 28 Z"
+                  fill="url(#diceTop_${uid})" stroke="#09090b" stroke-width="2.5" stroke-linejoin="round"/>
+            <path d="M94 28 L110 12 Q114 16 114 22 L114 82 Q114 88 110 92 L94 108 Z"
+                  fill="url(#diceSide_${uid})" stroke="#09090b" stroke-width="2.5" stroke-linejoin="round"/>
+            <path d="M22 25 L36 11 Q39 8 44 8 L99 8" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linecap="round" opacity="0.65"/>
+
+            <rect x="8" y="24" width="88" height="88" rx="16"
+                  fill="url(#diceFace_${uid})" stroke="${rimColor}" stroke-width="3.2"/>
+            <rect x="11" y="27" width="82" height="82" rx="13"
+                  fill="url(#diceInner_${uid})" stroke="#27272a" stroke-width="1.2"/>
+            <path d="M20 33 Q40 30 62 31" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.22"/>
+
+            <text x="52" y="72" text-anchor="middle" dominant-baseline="central"
+                  fill="#000000" opacity="0.7"
+                  font-family="'Orbitron', 'M PLUS Rounded 1c', sans-serif"
+                  font-weight="900" font-size="${fontSize}" dx="2" dy="3">${valStr}</text>
+            <text x="52" y="72" text-anchor="middle" dominant-baseline="central"
+                  fill="${textFill}" stroke="#fecaca" stroke-width="0.9" paint-order="stroke"
+                  font-family="'Orbitron', 'M PLUS Rounded 1c', sans-serif"
+                  font-weight="900" font-size="${fontSize}">${valStr}</text>
+        </svg>
+    </div>`;
+}
