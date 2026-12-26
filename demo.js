@@ -49,12 +49,13 @@ function getDemoEventGroups() {
             ]
         },
         {
-            header: '✨ 突発レアキャラ（子供の天使・ギャンブルマン・ジジ・NoaH）',
+            header: '✨ レアキャラ（子供の天使・ギャンブルマン・ジジ・NoaH・フェレ）',
             items: [
                 { id: 'angel',             label: `👼 ${CHAR_NAMES.angel}（1/100・目的地到着カード）`,                    cls: 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-300/60 text-amber-200' },
                 { id: 'gambleman',         label: `🎰 ${CHAR_NAMES.gambleman}（1/80・ルーレット2倍or半分）`,              cls: 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200' },
                 { id: 'jiji',              label: `🏦 ${CHAR_NAMES.jiji}（1/100・10億円贈呈）`,                           cls: 'bg-yellow-500/25 hover:bg-yellow-500/40 border-yellow-400/60 text-yellow-200' },
-                { id: 'noahGet',           label: `⛵ ${CHAR_NAMES.noah}（イベントマス 1/60・ノアの箱船カード）`,         cls: 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-300/60 text-sky-200' }
+                { id: 'noahGet',           label: `⛵ ${CHAR_NAMES.noah}（イベントマス 1/60・ノアの箱船カード）`,         cls: 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-300/60 text-sky-200' },
+                { id: 'fereGet',           label: `🐾 ${CHAR_NAMES.fere}（白マス 8%・物件ECサイトカード）`,               cls: 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200' }
             ]
         },
         {
@@ -69,6 +70,7 @@ function getDemoEventGroups() {
         {
             header: '🎴 カード発動',
             items: [
+                { id: 'ecShopCard',        label: `${CARD_DEFS.ecshop.icon} ${CARD_DEFS.ecshop.name}（EC画面テスト）`,    cls: 'bg-emerald-500/25 hover:bg-emerald-500/40 border-emerald-400/60 text-emerald-200' },
                 { id: 'noahBlock',         label: `${CARD_DEFS.noah.icon} ${CARD_DEFS.noah.name}（妨害無効化）`,          cls: 'bg-sky-500/25 hover:bg-sky-500/40 border-sky-300/60 text-sky-200' },
                 { id: 'goalWarp',          label: `${CARD_DEFS.goalwarp.icon} ${CARD_DEFS.goalwarp.name}`,                cls: 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-300/60 text-amber-200' },
                 { id: 'fixedDice',         label: `${CARD_DEFS.fixeddice.icon} ${CARD_DEFS.fixeddice.name}`,              cls: 'bg-rose-500/20 hover:bg-rose-500/35 border-rose-400/50 text-rose-200' },
@@ -94,6 +96,7 @@ async function runDemoEvent(demoId) {
     const slot1 = setupConfig.slots[1] || { name: DEFAULT_NAMES[1], colorId: 'cyan' };
 
     const p = {
+        index: 0,
         pos: tokyoIdx,
         prevPos: -1,
         name: (slot0.name || '').trim() || DEFAULT_NAMES[0],
@@ -241,6 +244,42 @@ async function runDemoEvent(demoId) {
             sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1500); spawnConfettiBurst(p.pos, 75);
             await showDialogueCutin('noahBlock', { player: p.name, effect: CARD_DEFS.yk.name, until: '2年目3月' }, { theme: 'speed', charType: 'noah' });
             break;
+        case 'fereGet':
+            sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1500); spawnConfettiBurst(p.pos, 75);
+            await showDialogueCutin('eventFereCardGet', { player: p.name }, { theme: 'speed', charType: 'fere' });
+            break;
+        case 'ecShopCard': {
+            const demoModal = document.getElementById('demo-modal');
+            if (demoModal) demoModal.classList.add('hidden');
+            const prevPlayers = gameState.players;
+            const prevProps = gameState.properties;
+            const needTempState = (!gameState.running || !gameState.properties || Object.keys(gameState.properties).length === 0);
+
+            try {
+                sfx.fanfare(); triggerFlash(); triggerSpeedLines(false, 1600); spawnConfettiBurst(p.pos, 85);
+                await showDialogueCutin('cardEcShop', { player: p.name }, { theme: 'speed', charType: 'fere' });
+
+                if (typeof openEcShopModal === 'function') {
+                    const demoPlayer = { ...p, index: 0, money: 30000 };
+                    if (needTempState) {
+                        gameState.players = [demoPlayer];
+                        gameState.properties = createInitialProperties();
+                    }
+                    const ecModalPromise = openEcShopModal(demoPlayer);
+                    const ecModalEl = document.getElementById('ec-shop-modal');
+                    if (ecModalEl) ecModalEl.style.zIndex = '355';
+                    await ecModalPromise;
+                }
+            } finally {
+                if (needTempState) {
+                    gameState.players = prevPlayers;
+                    gameState.properties = prevProps;
+                    if (typeof rebuildPropertyFlags === 'function') rebuildPropertyFlags();
+                }
+                if (demoModal) demoModal.classList.remove('hidden');
+            }
+            break;
+        }
         case 'kage1':
             sfx.danger(); triggerFlash(); triggerSpeedLines(true, 1600); cameraShake = 0.75;
             await showDialogueCutin('kage1', { player: p.name }, { theme: 'danger', charType: 'kage' });
