@@ -663,7 +663,7 @@ const KART_COLORS = [
     { id: 'orange',  name: 'ブレイズオレンジ', hex: '#ff7b00', int: 0xff7b00, light: '#ffbc7a' }
 ];
 
-// 白マス（カード取得）の排出ウェイト（計100：移動系44%、ECサイト8%、妨害・特殊48%）
+// 白マス（カード取得）の排出ウェイト（yk を 2 → 1 に半減）
 const YELLOW_CARD_WEIGHTS = [
     { id: 'express',    w: 10 },
     { id: 'bullet',     w: 8  },
@@ -677,7 +677,7 @@ const YELLOW_CARD_WEIGHTS = [
     { id: 'cardsteal',  w: 9  },
     { id: 'passbonby',  w: 9  },
     { id: 'propsteal',  w: 10 },
-    { id: 'yk',         w: 2  }
+    { id: 'yk',         w: 1  }
 ];
 
 const NICE_CARD_WEIGHTS = [
@@ -690,7 +690,7 @@ const NICE_CARD_WEIGHTS = [
     { id: 'propsteal',  w: 10 },
     { id: 'hiroshima',  w: 6  },
     { id: 'passbonby',  w: 6  },
-    { id: 'yk',         w: 4  }
+    { id: 'yk',         w: 2  }
 ];
 
 function pickWeightedCard(weights) {
