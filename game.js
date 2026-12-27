@@ -1074,7 +1074,7 @@ async function triggerGambleEvent(player, sessionId) {
     }
 }
 
-// ジジ（1/100）：10億円（100,000万円）を贈呈
+// ジジ（1/288）：10億円（100,000万円）を贈呈
 async function triggerJijiEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
     const gift = 100000;
@@ -1097,7 +1097,7 @@ async function rollSuddenEvent(player, sessionId) {
     const pAngel = 1 / 100;
     const pJiji = 1 / 288;
 
-  if (r < pKage) {
+    if (r < pKage) {
         await triggerKageEvent(player, sessionId);
     } else if (r < pKage + pGamble) {
         await triggerGambleEvent(player, sessionId);
@@ -1627,7 +1627,8 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
         return;
     }
 
-// YKカード：対象プレイヤーごとに3枚のカード（1枚回避・2枚発動）で運命判定（ノア所持者は完全防御）
+    if (def.type === 'attack') {
+        // YKカード：対象プレイヤーごとに3枚のカード（1枚回避・2枚発動）で運命判定（ノア所持者は完全防御）
         if (cid === 'yk') {
             if (gameState.players.length < 2) {
                 showToast(`${def.icon} 対象にできる他のプレイヤーがいません！`, 6000);
@@ -1738,6 +1739,54 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             await endTurn(sessionId);
             return;
         }
+
+        if (cid === 'cardsteal') {
+            if (!gameState.players.some(p => p.index !== player.index && p.cards.length > 0)) {
+                showToast(`${def.icon} カードを所持している他プレイヤーがいません！`, 6000);
+                return;
+            }
+            let selection = presetTarget;
+            if (!selection || selection.targetIndex === undefined || selection.cardIndex === undefined) {
+                selection = await openCardStealModal(player);
+                if (!selection || sessionId !== gameSessionId) return;
+            }
+            const target = gameState.players[selection.targetIndex];
+            if (!target || target.cards.length === 0 || selection.cardIndex < 0 || selection.cardIndex >= target.cards.length) return;
+
+            if (_isOnline() && !fromOnline) {
+                isPlayerInputReady = false;
+                updateHUD();
+                await pushOnlineAction('USE_CARD', { cardIdx, target: selection });
+                return;
+            }
+
+            isPlayerInputReady = false;
+            player.cards.splice(cardIdx, 1);
+
+            const targetCid = target.cards[selection.cardIndex];
+            // ノアの箱船カード自体を奪う場合のみ成立（有効期限を引き継ぐ）。それ以外のカード強奪は防御される。
+            if (targetCid !== 'noah' && hasActiveNoah(target)) {
+                updateHUD();
+                await showNoahBlockCutin(target, def.name, player);
+            } else {
+                const stolenCid = transferCardWithMeta(target, selection.cardIndex, player);
+                updateHUD();
+
+                sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6; spawnConfettiBurst(player.pos, 65);
+                await showDialogueCutin('cardStealCard', {
+                    player: player.name, target: target.name, card: CARD_DEFS[stolenCid] ? CARD_DEFS[stolenCid].name : stolenCid
+                }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
+            }
+
+            if (sessionId !== gameSessionId) return;
+            if (gameState.bonbyOwnerIndex === player.index) {
+                await triggerBonbyMischief(player, sessionId);
+                if (sessionId !== gameSessionId) return;
+            }
+            await endTurn(sessionId);
+            return;
+        }
+
         if (cid === 'propsteal') {
             const anyOtherProps = gameState.players.some(p => p.index !== player.index && getTopPropertyCandidates(p.index).length > 0);
             if (!anyOtherProps) {
