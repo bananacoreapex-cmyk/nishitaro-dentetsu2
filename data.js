@@ -372,9 +372,9 @@ const DIALOGUES = {
         desc:   `${CHAR_NAMES.jiji}の巨大金庫が開いた！ {player} はなんと {money} を贈呈された!!`,
         speech: 'なんで俺が出さな、あかんねん！'
     },
-    // ===== NoaH（イベントマス 1/60：ノアの箱船カード取得＆妨害無効化発動） =====
+    // ===== NoaH（イベントマス 1/15：ノアの箱船カード取得＆妨害無効化発動） =====
     eventNoahGet: {
-        badge:  'DIVINE ARK ・ 1/60',
+        badge:  'DIVINE ARK ・ 1/15',
         title:  `⛵ ${CHAR_NAMES.noah} 降臨!!`,
         desc:   `${CHAR_NAMES.noah}が祝福のラッパを吹いた！ {player} は「${CARD_DEFS.noah.icon} ${CARD_DEFS.noah.name}」を授かった!!（{until}まで有効）`,
         speech: 'すべての攻撃を跳ね返す！'

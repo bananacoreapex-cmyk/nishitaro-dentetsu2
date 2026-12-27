@@ -906,7 +906,7 @@ async function triggerOrangeEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
 
     // 1/60の確率で NoaH 降臨：ノアの箱船カードを取得（最初に拾った月から1年間有効）
-    if (_rand() < (1 / 60)) {
+    if (_rand() < (1 / 15)) {
         const expireSerial = grantNoahCard(player, getGameMonthSerial() + 12);
         updateHUD();
         sfx.fanfare();
