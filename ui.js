@@ -320,7 +320,8 @@ function hideAllModals() {
         'property-modal', 'ec-shop-modal', 'card-modal', 'target-modal', 'flight-modal',
         'settlement-modal', 'cutin-overlay', 'route-choice-panel',
         'dice-overlay', 'demo-modal', 'demo-dropdown', 'online-lobby-modal',
-        'country-entry-banner', 'player-detail-modal', 'gamble-roulette-modal'
+        'country-entry-banner', 'player-detail-modal', 'gamble-roulette-modal',
+        'yk-fate-modal'
     ].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.add('hidden');
@@ -2148,6 +2149,134 @@ function openSettlementModal(isFinalYear, isPreview = false, period = 'second') 
         if (!isPreview && !isFinalYear && typeof isOnlineMode === 'function' && isOnlineMode()) {
             const delayMs = (typeof document !== 'undefined' && document.hidden) ? 250 : 5500;
             autoTimer = setTimeout(done, delayMs);
+        }
+    });
+}
+
+// 倉田ゆーすけカード用：3枚の伏せカード（回避1枚・発動2枚）から1枚を選ぶモーダル
+function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, sessionId = null) {
+    return new Promise(resolve => {
+        const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
+        const isAuto = (autoPickIdx !== null && autoPickIdx !== undefined);
+
+        // オンラインで裏タブ中の場合は演出を省略して即結果を返す
+        if (onlineActive && typeof document !== 'undefined' && document.hidden && isAuto) {
+            resolve({ avoided: deck[autoPickIdx] === 'avoid', pickedIndex: autoPickIdx });
+            return;
+        }
+
+        let modal = document.getElementById('yk-fate-modal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'yk-fate-modal';
+            modal.className = 'hidden fixed inset-0 z-[370] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md';
+            document.body.appendChild(modal);
+        }
+
+        const col = KART_COLORS.find(c => c.id === targetPlayer.colorId) || KART_COLORS[0];
+        modal.innerHTML = `
+            <div id="yk-fate-card" class="w-full max-w-xl bg-slate-900 border-4 border-purple-500 rounded-3xl p-5 sm:p-6 shadow-[0_0_60px_rgba(168,85,247,0.65)] text-center space-y-4">
+                <div class="inline-block px-3.5 py-1 rounded-full bg-purple-600 text-white font-cyber font-black text-xs tracking-widest">FATE 3-CARD DRAW</div>
+                <div>
+                    <h3 class="text-xl sm:text-2xl font-black text-white">🃏 ${targetPlayer.isCpu ? '🤖' : '👤'} ${targetPlayer.name} の運命の3択！</h3>
+                    <p class="text-xs sm:text-sm font-bold text-slate-300 mt-1">
+                        ${actorName}の倉田ゆーすけカード発動！<br>
+                        3枚のうち <span class="text-emerald-300">1枚は回避</span>、<span class="text-rose-400">2枚は全没収</span>… 1枚選んでください！
+                    </p>
+                </div>
+                <div id="yk-fate-cards-wrap" class="grid grid-cols-3 gap-2.5 sm:gap-4 py-2"></div>
+                <div id="yk-fate-status" class="text-sm sm:text-lg font-black text-amber-300 min-h-[1.75rem]">
+                    ${isAuto ? `${targetPlayer.name} がカードを選んでいます...` : 'カードをタップして運命を決めろ！'}
+                </div>
+            </div>
+        `;
+
+        const panel = modal.querySelector('#yk-fate-card');
+        if (panel) panel.style.borderColor = col.hex;
+
+        const wrap = modal.querySelector('#yk-fate-cards-wrap');
+        const statusEl = modal.querySelector('#yk-fate-status');
+        const cardBtns = [];
+        let resolved = false;
+
+        const revealChoice = async (pickedIdx) => {
+            if (resolved) return;
+            resolved = true;
+
+            const avoided = (deck[pickedIdx] === 'avoid');
+            cardBtns.forEach((btn, idx) => {
+                btn.disabled = true;
+                const isAvoid = (deck[idx] === 'avoid');
+                const isPicked = (idx === pickedIdx);
+
+                btn.className = `rounded-2xl border-[3px] p-3 sm:p-4 flex flex-col items-center justify-center gap-1.5 min-h-[132px] sm:min-h-[152px] transition-all duration-300 ${
+                    isAvoid
+                        ? 'bg-emerald-950/90 border-emerald-400 text-emerald-200'
+                        : 'bg-rose-950/90 border-rose-500 text-rose-200'
+                } ${isPicked ? 'scale-105 shadow-[0_0_28px_rgba(255,255,255,0.65)] ring-4 ring-amber-300' : 'opacity-65 scale-95'}`;
+
+                btn.innerHTML = `
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isPicked ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-300'}">${isPicked ? '選択!' : `カード${idx + 1}`}</span>
+                    <span class="text-3xl sm:text-4xl">${isAvoid ? '🛡️' : '💀'}</span>
+                    <span class="text-xs sm:text-sm font-black">${isAvoid ? '回避!!' : '全没収…'}</span>
+                `;
+            });
+
+            if (avoided) {
+                sfx.fanfare();
+                if (typeof spawnConfettiBurst === 'function') spawnConfettiBurst(targetPlayer.pos, 70);
+                if (statusEl) {
+                    statusEl.className = 'text-base sm:text-xl font-black text-emerald-300 min-h-[1.75rem]';
+                    statusEl.textContent = `✨ 奇跡の回避成功！！ ${targetPlayer.name} は無傷で乗り切った！`;
+                }
+            } else {
+                sfx.danger();
+                if (statusEl) {
+                    statusEl.className = 'text-base sm:text-xl font-black text-rose-400 min-h-[1.75rem]';
+                    statusEl.textContent = `💀 発動… ${targetPlayer.name} の現金・カード・物件がすべて没収される！`;
+                }
+            }
+
+            await sleep(onlineActive ? 1500 : 1850);
+            modal.classList.add('hidden');
+            if (sessionId !== null && sessionId !== gameSessionId) {
+                resolve(null);
+                return;
+            }
+            resolve({ avoided, pickedIndex: pickedIdx });
+        };
+
+        for (let i = 0; i < 3; i++) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.disabled = isAuto;
+            btn.className = 'game-btn rounded-2xl border-2 border-purple-400/80 bg-gradient-to-b from-slate-800 to-purple-950/90 hover:border-amber-300 hover:scale-105 p-3 sm:p-4 flex flex-col items-center justify-center gap-2 min-h-[132px] sm:min-h-[152px] transition-all shadow-lg';
+            btn.innerHTML = `
+                <span class="text-[11px] font-cyber font-black text-purple-300">CARD ${i + 1}</span>
+                <span class="text-4xl sm:text-5xl">🎴</span>
+                <span class="text-xs font-black text-white">${isAuto ? '待機中' : 'これを選ぶ'}</span>
+            `;
+            btn.addEventListener('click', () => {
+                if (isAuto || resolved) return;
+                sfx.click();
+                revealChoice(i);
+            });
+            wrap.appendChild(btn);
+            cardBtns.push(btn);
+        }
+
+        modal.classList.remove('hidden');
+
+        if (isAuto) {
+            setTimeout(() => {
+                if (sessionId !== null && sessionId !== gameSessionId) {
+                    modal.classList.add('hidden');
+                    resolve(null);
+                    return;
+                }
+                sfx.click();
+                revealChoice(autoPickIdx);
+            }, 950);
         }
     });
 }

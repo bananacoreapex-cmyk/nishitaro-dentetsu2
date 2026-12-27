@@ -1627,8 +1627,7 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
         return;
     }
 
-    if (def.type === 'attack') {
-        // YKカード：対象選択なしで即発動（ノアの箱船カード所持者は完全防御）
+// YKカード：対象プレイヤーごとに3枚のカード（1枚回避・2枚発動）で運命判定（ノア所持者は完全防御）
         if (cid === 'yk') {
             if (gameState.players.length < 2) {
                 showToast(`${def.icon} 対象にできる他のプレイヤーがいません！`, 6000);
@@ -1643,112 +1642,102 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
 
             isPlayerInputReady = false;
             player.cards.splice(cardIdx, 1);
-
-            const protectedPlayers = [];
-            const protectedIndexSet = new Set();
-
-            gameState.players.forEach(other => {
-                if (other.index === player.index) return;
-                if (hasActiveNoah(other)) {
-                    protectedPlayers.push(other);
-                    protectedIndexSet.add(other.index);
-                    return;
-                }
-                other.money = 0;
-                other.cards = [];
-                other.noahExpiries = [];
-            });
-
-            Object.values(gameState.properties).forEach(list => {
-                list.forEach(item => {
-                    if (
-                        item.ownerIndex !== null &&
-                        item.ownerIndex !== undefined &&
-                        item.ownerIndex !== player.index &&
-                        !protectedIndexSet.has(item.ownerIndex)
-                    ) {
-                        item.ownerIndex = null;
-                    }
-                });
-            });
-
-            gameState.bonbyOwnerIndex = -1;
-            gameState.bonbyMonths = 0;
-            gameState.bonbyIsKing = false;
-            updateBonby3DAppearance(false);
-            if (bonby3D) bonby3D.visible = false;
-
-            rebuildPropertyFlags();
             updateHUD();
 
             sfx.danger();
             triggerFlash();
-            triggerSpeedLines(true, 2200);
-            cameraShake = 1.1;
+            triggerSpeedLines(true, 1800);
+            cameraShake = 0.85;
 
             await showDialogueCutin('cardYK', { player: player.name }, {
                 theme: 'purple',
                 charType: 'homunculus',
-                autoCloseMs: getCutinAutoCloseMs(player, 2200)
+                autoCloseMs: getCutinAutoCloseMs(player, 2000)
             });
             if (sessionId !== gameSessionId) return;
+
+            const protectedPlayers = [];
+            const avoidedPlayers = [];
+            const hitIndexSet = new Set();
+
+            for (const other of gameState.players) {
+                if (other.index === player.index) continue;
+                if (hasActiveNoah(other)) {
+                    protectedPlayers.push(other);
+                    continue;
+                }
+
+                // 3枚のカード（回避1枚・発動2枚）をシード同期乱数でシャッフル
+                const deck = ['avoid', 'hit', 'hit'];
+                for (let k = deck.length - 1; k > 0; k--) {
+                    const swapIdx = Math.floor(_rand() * (k + 1));
+                    const tmp = deck[k];
+                    deck[k] = deck[swapIdx];
+                    deck[swapIdx] = tmp;
+                }
+
+                // オフラインの人間は自分で選択、CPUおよびオンライン時はシード同期で自動選択
+                const useAutoPick = other.isCpu || _isOnline();
+                const autoPickIdx = useAutoPick ? Math.floor(_rand() * 3) : null;
+
+                const fateRes = (typeof openYkFateCardModal === 'function')
+                    ? await openYkFateCardModal(other, player.name, deck, autoPickIdx, sessionId)
+                    : { avoided: deck[autoPickIdx ?? 0] === 'avoid' };
+
+                if (!fateRes || sessionId !== gameSessionId) return;
+
+                if (fateRes.avoided) {
+                    avoidedPlayers.push(other);
+                } else {
+                    hitIndexSet.add(other.index);
+                    other.money = 0;
+                    other.cards = [];
+                    other.noahExpiries = [];
+                }
+            }
+
+            // 発動を引いたプレイヤーの所有物件のみ没収
+            if (hitIndexSet.size > 0) {
+                Object.values(gameState.properties).forEach(list => {
+                    list.forEach(item => {
+                        if (
+                            item.ownerIndex !== null &&
+                            item.ownerIndex !== undefined &&
+                            hitIndexSet.has(item.ownerIndex)
+                        ) {
+                            item.ownerIndex = null;
+                        }
+                    });
+                });
+
+                // 1人以上に発動した場合、憑依中のボンビーを解除
+                gameState.bonbyOwnerIndex = -1;
+                gameState.bonbyMonths = 0;
+                gameState.bonbyIsKing = false;
+                updateBonby3DAppearance(false);
+                if (bonby3D) bonby3D.visible = false;
+
+                triggerFlash();
+                cameraShake = 1.0;
+            }
+
+            rebuildPropertyFlags();
+            updateHUD();
 
             for (const prot of protectedPlayers) {
                 await showNoahBlockCutin(prot, def.name, player);
                 if (sessionId !== gameSessionId) return;
             }
 
-            await endTurn(sessionId);
-            return;
-        }
-
-        if (cid === 'cardsteal') {
-            if (!gameState.players.some(p => p.index !== player.index && p.cards.length > 0)) {
-                showToast(`${def.icon} カードを所持している他プレイヤーがいません！`, 6000);
-                return;
-            }
-            let selection = presetTarget;
-            if (!selection || selection.targetIndex === undefined || selection.cardIndex === undefined) {
-                selection = await openCardStealModal(player);
-                if (!selection || sessionId !== gameSessionId) return;
-            }
-            const target = gameState.players[selection.targetIndex];
-            if (!target || target.cards.length === 0 || selection.cardIndex < 0 || selection.cardIndex >= target.cards.length) return;
-
-            if (_isOnline() && !fromOnline) {
-                isPlayerInputReady = false;
-                updateHUD();
-                await pushOnlineAction('USE_CARD', { cardIdx, target: selection });
-                return;
-            }
-
-            isPlayerInputReady = false;
-            player.cards.splice(cardIdx, 1);
-
-            const targetCid = target.cards[selection.cardIndex];
-            // ノアの箱船カード自体を奪う場合のみ成立（有効期限を引き継ぐ）。それ以外のカード強奪は防御される。
-            if (targetCid !== 'noah' && hasActiveNoah(target)) {
-                updateHUD();
-                await showNoahBlockCutin(target, def.name, player);
-            } else {
-                const stolenCid = transferCardWithMeta(target, selection.cardIndex, player);
-                updateHUD();
-
-                sfx.fanfare(); triggerFlash(); triggerSpeedLines(true, 1400); cameraShake = 0.6; spawnConfettiBurst(player.pos, 65);
-                await showDialogueCutin('cardStealCard', {
-                    player: player.name, target: target.name, card: CARD_DEFS[stolenCid] ? CARD_DEFS[stolenCid].name : stolenCid
-                }, { theme: 'gold', charType: 'guide', autoCloseMs: getCutinAutoCloseMs(player, 1800) });
-            }
-
-            if (sessionId !== gameSessionId) return;
-            if (gameState.bonbyOwnerIndex === player.index) {
-                await triggerBonbyMischief(player, sessionId);
+            if (avoidedPlayers.length > 0) {
+                showToast(`🛡️ ${avoidedPlayers.map(p => p.name).join('・')} は運命の3択で倉田ゆーすけカードを回避した！`, 5500);
+                await _animSleep(1400);
                 if (sessionId !== gameSessionId) return;
             }
+
             await endTurn(sessionId);
             return;
         }
-
         if (cid === 'propsteal') {
             const anyOtherProps = gameState.players.some(p => p.index !== player.index && getTopPropertyCandidates(p.index).length > 0);
             if (!anyOtherProps) {

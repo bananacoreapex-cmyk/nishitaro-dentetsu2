@@ -295,8 +295,8 @@ const DIALOGUES = {
     cardYK: {
         badge:  'THE VOID ・ YK CARD',
         title:  `${CARD_DEFS.yk.icon} ${CARD_DEFS.yk.name}発動!!`,
-        desc:   `${CHAR_NAMES.homunculus}が降臨！ {player} 以外の全員の所持金・カード・物件、そして${CHAR_NAMES.bonby}・${CHAR_NAMES.king}がすべて無に帰した!!`,
-        speech: '持っていけすべてを！！'
+        desc:   `${CHAR_NAMES.homunculus}が降臨！ {player} 以外の全員に運命の3択（1枚回避・2枚発動）！外れた相手の所持金・カード・物件をすべて無に帰す!!`,
+        speech: 'さあ、運命の3枚から1枚を選ぶんだ…！'
     },
     cardRocket: {
         badge:  'ROCKET LAUNCH',
