@@ -78,7 +78,7 @@ const DIALOGUES = {
         badge:  'GOAL ARRIVAL',
         title:  '🏆 {city} 到着フィーバー!!',
         desc:   '{player} が一番乗り！ 援助金 {money} を獲得!!',
-        speech: 'おめでとうございます！{city}一番乗りです！'
+        speech: 'おめでとうございます！{city}一番乗りです♡'
     },
     // 憑依
     bonbyAttach: {
@@ -167,7 +167,7 @@ const DIALOGUES = {
         badge:  'COMMENT EVENT',
         title:  '💬 {char}のひとこと',
         desc:   '{char}が何か言っている。（特に何も起きなかった）',
-        speech: '切手は全部80円じゃないんですか!?'
+        speech: '郵便代金は全部80円じゃないんですか!?'
     },
     bonbyTalk2: {
         badge:  'COMMENT EVENT',
@@ -185,7 +185,7 @@ const DIALOGUES = {
         badge:  'COMMENT EVENT',
         title:  '💬 {char}のひとこと',
         desc:   '{char}が何か言っている。（特に何も起きなかった）',
-        speech: '賃貸の方がいいでしょ!?'
+        speech: '分譲より賃貸の方がお得でしょ!?'
     },
     bonbyCardSteal: {
         badge:  'EVENT ・ カード奪取',
@@ -211,7 +211,7 @@ const DIALOGUES = {
         badge:  'MATIA EVENT ・ 季節の感想',
         title:  '🐱 季節の感想',
         desc:   `${CHAR_NAMES.matia}がのんびりつぶやいた。（特に何も起きなかった）`,
-        speech: '寒いか熱いかわからんでぇ'
+        speech: '寒いか熱いかわからんでぇ♠'
     },
     eventMatiaProverb: {
         badge:  'MATIA EVENT ・ 格言',
@@ -229,19 +229,19 @@ const DIALOGUES = {
         badge:  'MATIA EVENT ・ 追徴課税',
         title:  '💸 追徴課税!!',
         desc:   `${CHAR_NAMES.matia}に所持金の25%（{money}）を徴収された!!`,
-        speech: 'このゲームに税金がないと思ったら大間違いやでぇ！！'
+        speech: 'このゲームに税金がないと思ったら大間違いやでぇ♠'
     },
     eventMatiaTaxZero: {
         badge:  'MATIA EVENT ・ 追徴課税',
         title:  '💸 追徴課税（免除）',
         desc:   '{player} の所持金が0円以下だったため、徴収を免れた！',
-        speech: 'このゲームに税金がないと思ったら大間違いやでぇ！！'
+        speech: 'このゲームに税金がないと思ったら大間違いやでぇ♠'
     },
     eventMatiaAllowance: {
         badge:  'MATIA EVENT ・ へそくり',
         title:  `💰 ${CHAR_NAMES.matia}のへそくり!!`,
         desc:   `${CHAR_NAMES.matia}から {money} をもらった!!`,
-        speech: '施しやでぇ'
+        speech: '施しやでぇ♠'
     },
     // ===== カードイベント =====
     cardGoalWarp: {
@@ -254,7 +254,7 @@ const DIALOGUES = {
         badge:  'HIROSHIMA TRANSFER',
         title:  `${CARD_DEFS.hiroshima.icon} ${CARD_DEFS.hiroshima.name}発動!!`,
         desc:   '{player} は自ら辞令を出し、広島駅へ急行した!!',
-        speech: 'いざ広島へ直行〜っ!!'
+        speech: 'ほえ！？急な異動で大変ですね♡'
     },
     cardHiroshimaOther: {
         badge:  'HIROSHIMA TRANSFER',
@@ -266,7 +266,7 @@ const DIALOGUES = {
         badge:  'CASH HEIST 25%',
         title:  `${CARD_DEFS.steal.icon} ${CARD_DEFS.steal.name}発動!!`,
         desc:   '{player} が {target} の現金25%（{money}）を奪い取った!!',
-        speech: '{target}さんの現金 {money} を拝借しましたよ！'
+        speech: '{target}さんの現金 {money} を拝借しましたよ♡'
     },
     cardStealFail: {
         badge:  'CASH HEIST',
@@ -278,13 +278,13 @@ const DIALOGUES = {
         badge:  'CARD HEIST',
         title:  `${CARD_DEFS.cardsteal.icon} ${CARD_DEFS.cardsteal.name}発動!!`,
         desc:   '{player} が {target} から「{card}」を奪い取った!!',
-        speech: '{target}さんの『{card}』を拝借しましたよ！'
+        speech: '{target}さんの『{card}』を拝借しましたよ♡'
     },
     cardPropSteal: {
         badge:  'PROPERTY HEIST',
         title:  `${CARD_DEFS.propsteal.icon} ${CARD_DEFS.propsteal.name}発動!!`,
         desc:   '{player} が {target} の最高額物件「{prop}（{city}・{money}）」を無償で強奪した!!',
-        speech: '{target}さんの『{prop}』をいただきますね！'
+        speech: '{target}さんの『{prop}』をいただきますね♡'
     },
     cardPassBonby: {
         badge:  'TRANSFER EVENT',
@@ -302,13 +302,13 @@ const DIALOGUES = {
         badge:  'ROCKET LAUNCH',
         title:  `${CARD_DEFS.rocket.icon} ${CARD_DEFS.rocket.name}発射!!`,
         desc:   '{player} がサイコロ10個でアジア大陸をぶっ飛ばす!!',
-        speech: '大気圏突破〜ッ！発射進行!!'
+        speech: 'ほえ！？大移動です♡'
     },
     cardLinear: {
         badge:  'LINEAR EXPRESS',
         title:  `${CARD_DEFS.linear.icon} ${CARD_DEFS.linear.name}発動!!`,
         desc:   '{player} がサイコロ5個で超電導マッハ疾走!!',
-        speech: '時速500キロ突破〜ッ!!'
+        speech: 'ほえ！？大疾走です♡'
     },
     // ===== 影1〜影4 突発イベント（サイコロ到着時 1/80・各25%） =====
     kage1: {
