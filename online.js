@@ -57,6 +57,8 @@ const onlineState = {
     pendingPropWaiter: null,
     bufferedRoute: null,          // { turnStamp, path }
     bufferedPropEndStamp: '',
+    pendingYkWaiter: null,        // { targetIndex, fallbackIdx, resolve }
+    bufferedYkPicks: {},          // { 'turnStamp:targetIndex': pickedIndex }
     roomRef: null,
     actionsRef: null,
     presenceRef: null,
@@ -163,7 +165,12 @@ function enqueueOnlineAction(key, action) {
     if (onlineState.lastActionKey && key <= onlineState.lastActionKey) return;
     onlineState.appliedKeys.add(key);
 
-    if (action.type === 'CHOOSE_ROUTE' || action.type === 'BUY_PROP' || action.type === 'END_PROP') {
+    if (
+        action.type === 'CHOOSE_ROUTE' ||
+        action.type === 'BUY_PROP' ||
+        action.type === 'END_PROP' ||
+        action.type === 'YK_PICK'
+    ) {
         processOnlineAction(key, action).catch(err => console.error('[OnlineSubActionError]', err));
         return;
     }
@@ -381,6 +388,8 @@ async function attachToRoom(roomId) {
     onlineState.syncing = false;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
+    onlineState.pendingYkWaiter = null;
+    onlineState.bufferedYkPicks = {};
 
     // 途中再接続時：スナップショットがあれば盤面を即復元
     const initSnap = await onlineState.roomRef.once('value');
@@ -489,6 +498,9 @@ function syncOnlinePlayersConnectionState() {
             if (idx === gameState.turnIndex && onlineState.isHost && onlineState.pendingPropWaiter) {
                 pushOnlineAction('END_PROP', { cityId: '' });
             }
+            if (onlineState.isHost && onlineState.pendingYkWaiter && onlineState.pendingYkWaiter.targetIndex === idx) {
+                pushOnlineAction('YK_PICK', { targetIndex: idx, pickedIndex: onlineState.pendingYkWaiter.fallbackIdx });
+            }
         } else if (connected && p.isCpu && !slot.isCpu) {
             p.isCpu = false;
             showToast(`🔄 ${p.name} が再接続して復帰しました！`, 4500);
@@ -551,6 +563,8 @@ function detachFromRoom(clearStorage = true) {
     onlineState.pendingPropWaiter = null;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
+    onlineState.pendingYkWaiter = null;
+    onlineState.bufferedYkPicks = {};
 
     if (clearStorage) {
         try {
@@ -649,6 +663,8 @@ async function restoreFromOnlineSnapshot(snap) {
     onlineState.pendingPropWaiter = null;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
+    onlineState.pendingYkWaiter = null;
+    onlineState.bufferedYkPicks = {};
 
     gameState.running = true;
     gameState.year = snap.year || 1;
@@ -774,6 +790,21 @@ async function processOnlineAction(key, action) {
         return;
     }
 
+    if (action.type === 'YK_PICK') {
+        if (isSelfSender) return;
+        const tIdx = Number(p.targetIndex);
+        const picked = Number(p.pickedIndex);
+        if (onlineState.pendingYkWaiter && onlineState.pendingYkWaiter.targetIndex === tIdx) {
+            const fn = onlineState.pendingYkWaiter.resolve;
+            onlineState.pendingYkWaiter = null;
+            fn(picked);
+        } else {
+            const stamp = action.turnStamp || getCurrentTurnStamp();
+            onlineState.bufferedYkPicks[`${stamp}:${tIdx}`] = picked;
+        }
+        return;
+    }
+
     if (action.seed !== undefined && action.seed !== null) {
         setGameSeed(action.seed);
     }
@@ -870,6 +901,8 @@ function startOnlineGameFromAction(action) {
     onlineState.turnBusy = false;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
+    onlineState.pendingYkWaiter = null;
+    onlineState.bufferedYkPicks = {};
 
     const tokyoIdx = cityMap['tokyo'].nodeIndex;
     gameState.running = true;
@@ -979,6 +1012,41 @@ function waitForOnlinePropertyEnd(playerName, cityName) {
                 finish();
             }
         }, 67000);
+    });
+}
+
+// 他プレイヤーの倉田ゆーすけカード3択待ち（操作側20秒自動確定より長い25秒待機）
+function waitForOnlineYkPick(targetPlayer, fallbackIdx = 0) {
+    const curStamp = getCurrentTurnStamp();
+    const pickKey = `${curStamp}:${targetPlayer.index}`;
+    if (onlineState.bufferedYkPicks && onlineState.bufferedYkPicks[pickKey] !== undefined) {
+        const val = onlineState.bufferedYkPicks[pickKey];
+        delete onlineState.bufferedYkPicks[pickKey];
+        return Promise.resolve(val);
+    }
+
+    showToast(`🃏 ${targetPlayer.name} が運命の3択カードを選択中...`, 26000);
+    const waitSession = gameSessionId;
+    return new Promise(resolve => {
+        let done = false;
+        let timer = null;
+        const finish = (pickedIdx) => {
+            if (done) return;
+            done = true;
+            if (timer) clearTimeout(timer);
+            onlineState.pendingYkWaiter = null;
+            resolve(pickedIdx);
+        };
+        onlineState.pendingYkWaiter = {
+            targetIndex: targetPlayer.index,
+            fallbackIdx,
+            resolve: finish
+        };
+        timer = setTimeout(() => {
+            if (!done && waitSession === gameSessionId) {
+                finish(fallbackIdx);
+            }
+        }, 25000);
     });
 }
 

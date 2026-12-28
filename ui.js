@@ -2154,14 +2154,20 @@ function openSettlementModal(isFinalYear, isPreview = false, period = 'second') 
 }
 
 // 倉田ゆーすけカード用：3枚の伏せカード（回避1枚・発動2枚）から1枚を選ぶモーダル
-function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, sessionId = null) {
+function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, sessionId = null, options = {}) {
     return new Promise(resolve => {
         const onlineActive = (typeof isOnlineMode === 'function' && isOnlineMode());
         const isAuto = (autoPickIdx !== null && autoPickIdx !== undefined);
+        const onPick = (typeof options.onPick === 'function') ? options.onPick : null;
+        const timeoutSec = Number(options.timeoutSec) || 0;
+        const fallbackIdx = (options.fallbackIdx !== undefined && options.fallbackIdx !== null) ? Number(options.fallbackIdx) : 0;
+        const fastReveal = !!options.fastReveal;
 
         // オンラインで裏タブ中の場合は演出を省略して即結果を返す
-        if (onlineActive && typeof document !== 'undefined' && document.hidden && isAuto) {
-            resolve({ avoided: deck[autoPickIdx] === 'avoid', pickedIndex: autoPickIdx });
+        if (onlineActive && typeof document !== 'undefined' && document.hidden) {
+            const pickIdx = isAuto ? autoPickIdx : fallbackIdx;
+            if (!isAuto && onPick) onPick(pickIdx);
+            resolve({ avoided: deck[pickIdx] === 'avoid', pickedIndex: pickIdx });
             return;
         }
 
@@ -2174,6 +2180,10 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
         }
 
         const col = KART_COLORS.find(c => c.id === targetPlayer.colorId) || KART_COLORS[0];
+        const basePrompt = isAuto
+            ? (fastReveal ? `${targetPlayer.name} の選択結果を開示中...` : `${targetPlayer.name} がカードを選んでいます...`)
+            : 'カードをタップして運命を決めろ！';
+
         modal.innerHTML = `
             <div id="yk-fate-card" class="w-full max-w-xl bg-slate-900 border-4 border-purple-500 rounded-3xl p-5 sm:p-6 shadow-[0_0_60px_rgba(168,85,247,0.65)] text-center space-y-4">
                 <div class="inline-block px-3.5 py-1 rounded-full bg-purple-600 text-white font-cyber font-black text-xs tracking-widest">FATE 3-CARD DRAW</div>
@@ -2185,9 +2195,7 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
                     </p>
                 </div>
                 <div id="yk-fate-cards-wrap" class="grid grid-cols-3 gap-2.5 sm:gap-4 py-2"></div>
-                <div id="yk-fate-status" class="text-sm sm:text-lg font-black text-amber-300 min-h-[1.75rem]">
-                    ${isAuto ? `${targetPlayer.name} がカードを選んでいます...` : 'カードをタップして運命を決めろ！'}
-                </div>
+                <div id="yk-fate-status" class="text-sm sm:text-lg font-black text-amber-300 min-h-[1.75rem]">${basePrompt}</div>
             </div>
         `;
 
@@ -2198,10 +2206,14 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
         const statusEl = modal.querySelector('#yk-fate-status');
         const cardBtns = [];
         let resolved = false;
+        let countdownTimer = null;
 
         const revealChoice = async (pickedIdx) => {
             if (resolved) return;
             resolved = true;
+            if (countdownTimer) clearInterval(countdownTimer);
+
+            if (!isAuto && onPick) onPick(pickedIdx);
 
             const avoided = (deck[pickedIdx] === 'avoid');
             cardBtns.forEach((btn, idx) => {
@@ -2276,7 +2288,22 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
                 }
                 sfx.click();
                 revealChoice(autoPickIdx);
-            }, 950);
+            }, fastReveal ? 300 : 950);
+        } else if (timeoutSec > 0) {
+            let remain = timeoutSec;
+            if (statusEl) statusEl.textContent = `${basePrompt}（自動選択まで ${remain}秒）`;
+            countdownTimer = setInterval(() => {
+                if (resolved || (sessionId !== null && sessionId !== gameSessionId)) {
+                    clearInterval(countdownTimer);
+                    return;
+                }
+                remain--;
+                if (remain <= 0) {
+                    revealChoice(fallbackIdx);
+                } else if (statusEl) {
+                    statusEl.textContent = `${basePrompt}（自動選択まで ${remain}秒）`;
+                }
+            }, 1000);
         }
     });
 }

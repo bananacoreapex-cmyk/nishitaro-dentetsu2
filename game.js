@@ -905,7 +905,7 @@ async function movePlayerAlongPath(player, path, sessionId) {
 async function triggerOrangeEvent(player, sessionId) {
     if (sessionId !== gameSessionId) return;
 
-    // 1/60の確率で NoaH 降臨：ノアの箱船カードを取得（最初に拾った月から1年間有効）
+    // 1/15の確率で NoaH 降臨：ノアの箱船カードを取得（最初に拾った月から1年間有効）
     if (_rand() < (1 / 15)) {
         const expireSerial = grantNoahCard(player, getGameMonthSerial() + 12);
         updateHUD();
@@ -1677,13 +1677,44 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                     deck[swapIdx] = tmp;
                 }
 
-                // オフラインの人間は自分で選択、CPUおよびオンライン時はシード同期で自動選択
-                const useAutoPick = other.isCpu || _isOnline();
-                const autoPickIdx = useAutoPick ? Math.floor(_rand() * 3) : null;
+                // 全端末で乱数消費を揃えるためのフォールバック選択値
+                const fallbackPickIdx = Math.floor(_rand() * 3);
+                let fateRes = null;
 
-                const fateRes = (typeof openYkFateCardModal === 'function')
-                    ? await openYkFateCardModal(other, player.name, deck, autoPickIdx, sessionId)
-                    : { avoided: deck[autoPickIdx ?? 0] === 'avoid' };
+                if (_isOnline()) {
+                    const isMyTarget = (!other.isCpu && typeof onlineState !== 'undefined' && other.index === onlineState.mySlotIndex);
+                    if (isMyTarget) {
+                        // 自分が対象：3枚から手動選択し、選んだ番号を他端末へ送信（20秒で自動確定）
+                        fateRes = (typeof openYkFateCardModal === 'function')
+                            ? await openYkFateCardModal(other, player.name, deck, null, sessionId, {
+                                timeoutSec: 20,
+                                fallbackIdx: fallbackPickIdx,
+                                onPick: (pickedIdx) => {
+                                    if (typeof pushOnlineAction === 'function') {
+                                        pushOnlineAction('YK_PICK', { targetIndex: other.index, pickedIndex: pickedIdx });
+                                    }
+                                }
+                            })
+                            : { avoided: deck[fallbackPickIdx] === 'avoid', pickedIndex: fallbackPickIdx };
+                    } else if (!other.isCpu && typeof waitForOnlineYkPick === 'function') {
+                        // 他の人間プレイヤーが対象：相手の選択を待ってから結果を表示
+                        const remotePickIdx = await waitForOnlineYkPick(other, fallbackPickIdx);
+                        if (sessionId !== gameSessionId) return;
+                        fateRes = (typeof openYkFateCardModal === 'function')
+                            ? await openYkFateCardModal(other, player.name, deck, remotePickIdx, sessionId, { fastReveal: true })
+                            : { avoided: deck[remotePickIdx] === 'avoid', pickedIndex: remotePickIdx };
+                    } else {
+                        // オンライン時のCPU対象：全端末同一シードで自動選択
+                        fateRes = (typeof openYkFateCardModal === 'function')
+                            ? await openYkFateCardModal(other, player.name, deck, fallbackPickIdx, sessionId)
+                            : { avoided: deck[fallbackPickIdx] === 'avoid', pickedIndex: fallbackPickIdx };
+                    }
+                } else {
+                    // オフライン時：常に自分で3枚から選択
+                    fateRes = (typeof openYkFateCardModal === 'function')
+                        ? await openYkFateCardModal(other, player.name, deck, null, sessionId)
+                        : { avoided: deck[fallbackPickIdx] === 'avoid', pickedIndex: fallbackPickIdx };
+                }
 
                 if (!fateRes || sessionId !== gameSessionId) return;
 
