@@ -58,7 +58,7 @@ const onlineState = {
     bufferedRoute: null,          // { turnStamp, path }
     bufferedPropEndStamp: '',
     pendingYkWaiters: new Map(),  // targetIndex -> { targetIndex, fallbackIdx, resolve, timer }
-    bufferedYkPicks: {},          // { 'turnStamp:targetIndex': pickedIndex }
+    bufferedYkPicks: {},          // { 'turnStamp:targetIndex': { pickedIndex, avoided } }
     roomRef: null,
     actionsRef: null,
     presenceRef: null,
@@ -803,13 +803,15 @@ async function processOnlineAction(key, action) {
         if (isSelfSender) return;
         const tIdx = Number(p.targetIndex);
         const picked = Number(p.pickedIndex);
+        const avoided = (typeof p.avoided === 'boolean') ? p.avoided : null;
+        const resultObj = { pickedIndex: picked, avoided };
         const waiter = onlineState.pendingYkWaiters ? onlineState.pendingYkWaiters.get(tIdx) : null;
         if (waiter) {
             onlineState.pendingYkWaiters.delete(tIdx);
-            waiter.resolve(picked);
+            waiter.resolve(resultObj);
         } else {
             const stamp = action.turnStamp || getCurrentTurnStamp();
-            onlineState.bufferedYkPicks[`${stamp}:${tIdx}`] = picked;
+            onlineState.bufferedYkPicks[`${stamp}:${tIdx}`] = resultObj;
         }
         return;
     }
@@ -1031,7 +1033,7 @@ function waitForOnlinePropertyEnd(playerName, cityName) {
     });
 }
 
-// 他プレイヤーの倉田ゆーすけカード3択待ち（操作側15秒自動確定に対し18秒待機・並列対応）
+// 他プレイヤーの倉田ゆーすけカード3択待ち（操作側15秒自動確定に対し余裕10秒の25秒待機）
 function waitForOnlineYkPick(targetPlayer, fallbackIdx = 0, showWaitToast = true) {
     const curStamp = getCurrentTurnStamp();
     const pickKey = `${curStamp}:${targetPlayer.index}`;
@@ -1042,26 +1044,26 @@ function waitForOnlineYkPick(targetPlayer, fallbackIdx = 0, showWaitToast = true
     }
 
     if (showWaitToast) {
-        showToast(`🃏 ${targetPlayer.name} が運命の3択カードを選択中...`, 19000);
+        showToast(`🃏 ${targetPlayer.name} が運命の3択カードを選択中...`, 26000);
     }
     const waitSession = gameSessionId;
     return new Promise(resolve => {
         let done = false;
         let timer = null;
-        const finish = (pickedIdx) => {
+        const finish = (res) => {
             if (done) return;
             done = true;
             if (timer) clearTimeout(timer);
             if (onlineState.pendingYkWaiters) {
                 onlineState.pendingYkWaiters.delete(targetPlayer.index);
             }
-            resolve(pickedIdx);
+            resolve(res);
         };
         timer = setTimeout(() => {
             if (!done && waitSession === gameSessionId) {
-                finish(fallbackIdx);
+                finish({ pickedIndex: fallbackIdx, avoided: null });
             }
-        }, 18000);
+        }, 25000);
         onlineState.pendingYkWaiters.set(targetPlayer.index, {
             targetIndex: targetPlayer.index,
             fallbackIdx,

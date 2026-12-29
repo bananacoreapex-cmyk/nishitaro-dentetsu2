@@ -1684,12 +1684,17 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
             const summaryRows = protectedPlayers.map(p => ({ player: p, status: 'noah' }));
 
             if (_isOnline()) {
-                // オンライン時：対象となる人間プレイヤー全員が同時に選択（並列待機）
-                const myEntry = targetEntries.find(e => !e.other.isCpu && typeof onlineState !== 'undefined' && e.other.index === onlineState.mySlotIndex);
-                const otherHumanEntries = targetEntries.filter(e => !e.other.isCpu && e !== myEntry);
+                // スロット本来の種別で人間枠を判定（一時的な切断検知でのズレを防止）
+                const isHumanSlot = (p) => {
+                    const s = (typeof onlineState !== 'undefined' && onlineState.slots) ? onlineState.slots[p.index] : null;
+                    return s ? !s.isCpu : !p.isCpu;
+                };
+
+                const myEntry = targetEntries.find(e => typeof onlineState !== 'undefined' && e.other.index === onlineState.mySlotIndex && isHumanSlot(e.other));
+                const otherHumanEntries = targetEntries.filter(e => isHumanSlot(e.other) && e !== myEntry);
 
                 if (!myEntry && otherHumanEntries.length > 0) {
-                    showToast(`🃏 対象プレイヤー（${otherHumanEntries.map(e => e.other.name).join('・')}）が運命の3択を選択中...`, 19000);
+                    showToast(`🃏 対象プレイヤー（${otherHumanEntries.map(e => e.other.name).join('・')}）が運命の3択を選択中...`, 26000);
                 }
 
                 const tasks = targetEntries.map(async (entry) => {
@@ -1702,7 +1707,11 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                                 revealMs: 850,
                                 onPick: (pickedIdx) => {
                                     if (typeof pushOnlineAction === 'function') {
-                                        pushOnlineAction('YK_PICK', { targetIndex: other.index, pickedIndex: pickedIdx });
+                                        pushOnlineAction('YK_PICK', {
+                                            targetIndex: other.index,
+                                            pickedIndex: pickedIdx,
+                                            avoided: (deck[pickedIdx] === 'avoid')
+                                        });
                                     }
                                 }
                             })
@@ -1710,10 +1719,15 @@ async function useCard(player, cardIdx, sessionId = gameSessionId, presetTarget 
                         if (!res) return null;
                         return { other, avoided: res.avoided };
                     }
-                    if (!other.isCpu && typeof waitForOnlineYkPick === 'function') {
-                        const remotePickIdx = await waitForOnlineYkPick(other, fallbackPickIdx, false);
+                    if (isHumanSlot(other) && typeof waitForOnlineYkPick === 'function') {
+                        const remoteRes = await waitForOnlineYkPick(other, fallbackPickIdx, false);
                         if (sessionId !== gameSessionId) return null;
-                        return { other, avoided: deck[remotePickIdx] === 'avoid' };
+                        const pickedIdx = (remoteRes && typeof remoteRes === 'object') ? remoteRes.pickedIndex : Number(remoteRes);
+                        // 本人端末から送られた回避結果を最優先で採用し、画面間の食い違いを完全に防ぐ
+                        const avoided = (remoteRes && typeof remoteRes.avoided === 'boolean')
+                            ? remoteRes.avoided
+                            : (deck[pickedIdx] === 'avoid');
+                        return { other, avoided };
                     }
                     // CPU対象は全端末同一シードで即確定
                     return { other, avoided: deck[fallbackPickIdx] === 'avoid' };
