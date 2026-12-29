@@ -57,7 +57,7 @@ const onlineState = {
     pendingPropWaiter: null,
     bufferedRoute: null,          // { turnStamp, path }
     bufferedPropEndStamp: '',
-    pendingYkWaiter: null,        // { targetIndex, fallbackIdx, resolve }
+    pendingYkWaiters: new Map(),  // targetIndex -> { targetIndex, fallbackIdx, resolve, timer }
     bufferedYkPicks: {},          // { 'turnStamp:targetIndex': pickedIndex }
     roomRef: null,
     actionsRef: null,
@@ -67,6 +67,14 @@ const onlineState = {
 
 function getCurrentTurnStamp() {
     return `${gameState.year}-${gameState.month}-${gameState.turnIndex}`;
+}
+
+function clearPendingYkWaiters() {
+    if (!onlineState.pendingYkWaiters) return;
+    onlineState.pendingYkWaiters.forEach(w => {
+        if (w.timer) clearTimeout(w.timer);
+    });
+    onlineState.pendingYkWaiters.clear();
 }
 
 function updateMySlotIndexFromSlots(uid) {
@@ -388,7 +396,7 @@ async function attachToRoom(roomId) {
     onlineState.syncing = false;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
-    onlineState.pendingYkWaiter = null;
+    clearPendingYkWaiters();
     onlineState.bufferedYkPicks = {};
 
     // 途中再接続時：スナップショットがあれば盤面を即復元
@@ -498,8 +506,9 @@ function syncOnlinePlayersConnectionState() {
             if (idx === gameState.turnIndex && onlineState.isHost && onlineState.pendingPropWaiter) {
                 pushOnlineAction('END_PROP', { cityId: '' });
             }
-            if (onlineState.isHost && onlineState.pendingYkWaiter && onlineState.pendingYkWaiter.targetIndex === idx) {
-                pushOnlineAction('YK_PICK', { targetIndex: idx, pickedIndex: onlineState.pendingYkWaiter.fallbackIdx });
+            if (onlineState.isHost && onlineState.pendingYkWaiters && onlineState.pendingYkWaiters.has(idx)) {
+                const waiter = onlineState.pendingYkWaiters.get(idx);
+                pushOnlineAction('YK_PICK', { targetIndex: idx, pickedIndex: waiter.fallbackIdx });
             }
         } else if (connected && p.isCpu && !slot.isCpu) {
             p.isCpu = false;
@@ -563,7 +572,7 @@ function detachFromRoom(clearStorage = true) {
     onlineState.pendingPropWaiter = null;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
-    onlineState.pendingYkWaiter = null;
+    clearPendingYkWaiters();
     onlineState.bufferedYkPicks = {};
 
     if (clearStorage) {
@@ -663,7 +672,7 @@ async function restoreFromOnlineSnapshot(snap) {
     onlineState.pendingPropWaiter = null;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
-    onlineState.pendingYkWaiter = null;
+    clearPendingYkWaiters();
     onlineState.bufferedYkPicks = {};
 
     gameState.running = true;
@@ -794,10 +803,10 @@ async function processOnlineAction(key, action) {
         if (isSelfSender) return;
         const tIdx = Number(p.targetIndex);
         const picked = Number(p.pickedIndex);
-        if (onlineState.pendingYkWaiter && onlineState.pendingYkWaiter.targetIndex === tIdx) {
-            const fn = onlineState.pendingYkWaiter.resolve;
-            onlineState.pendingYkWaiter = null;
-            fn(picked);
+        const waiter = onlineState.pendingYkWaiters ? onlineState.pendingYkWaiters.get(tIdx) : null;
+        if (waiter) {
+            onlineState.pendingYkWaiters.delete(tIdx);
+            waiter.resolve(picked);
         } else {
             const stamp = action.turnStamp || getCurrentTurnStamp();
             onlineState.bufferedYkPicks[`${stamp}:${tIdx}`] = picked;
@@ -846,6 +855,13 @@ async function processOnlineAction(key, action) {
     }
     if (onlineState.bufferedPropEndStamp && onlineState.bufferedPropEndStamp !== activeStamp) {
         onlineState.bufferedPropEndStamp = '';
+    }
+    if (onlineState.bufferedYkPicks) {
+        Object.keys(onlineState.bufferedYkPicks).forEach(k => {
+            if (!k.startsWith(`${activeStamp}:`)) {
+                delete onlineState.bufferedYkPicks[k];
+            }
+        });
     }
 
     onlineState.executedStamps.add(activeStamp);
@@ -901,7 +917,7 @@ function startOnlineGameFromAction(action) {
     onlineState.turnBusy = false;
     onlineState.bufferedRoute = null;
     onlineState.bufferedPropEndStamp = '';
-    onlineState.pendingYkWaiter = null;
+    clearPendingYkWaiters();
     onlineState.bufferedYkPicks = {};
 
     const tokyoIdx = cityMap['tokyo'].nodeIndex;
@@ -1015,8 +1031,8 @@ function waitForOnlinePropertyEnd(playerName, cityName) {
     });
 }
 
-// 他プレイヤーの倉田ゆーすけカード3択待ち（操作側20秒自動確定より長い25秒待機）
-function waitForOnlineYkPick(targetPlayer, fallbackIdx = 0) {
+// 他プレイヤーの倉田ゆーすけカード3択待ち（操作側15秒自動確定に対し18秒待機・並列対応）
+function waitForOnlineYkPick(targetPlayer, fallbackIdx = 0, showWaitToast = true) {
     const curStamp = getCurrentTurnStamp();
     const pickKey = `${curStamp}:${targetPlayer.index}`;
     if (onlineState.bufferedYkPicks && onlineState.bufferedYkPicks[pickKey] !== undefined) {
@@ -1025,7 +1041,9 @@ function waitForOnlineYkPick(targetPlayer, fallbackIdx = 0) {
         return Promise.resolve(val);
     }
 
-    showToast(`🃏 ${targetPlayer.name} が運命の3択カードを選択中...`, 26000);
+    if (showWaitToast) {
+        showToast(`🃏 ${targetPlayer.name} が運命の3択カードを選択中...`, 19000);
+    }
     const waitSession = gameSessionId;
     return new Promise(resolve => {
         let done = false;
@@ -1034,19 +1052,22 @@ function waitForOnlineYkPick(targetPlayer, fallbackIdx = 0) {
             if (done) return;
             done = true;
             if (timer) clearTimeout(timer);
-            onlineState.pendingYkWaiter = null;
+            if (onlineState.pendingYkWaiters) {
+                onlineState.pendingYkWaiters.delete(targetPlayer.index);
+            }
             resolve(pickedIdx);
-        };
-        onlineState.pendingYkWaiter = {
-            targetIndex: targetPlayer.index,
-            fallbackIdx,
-            resolve: finish
         };
         timer = setTimeout(() => {
             if (!done && waitSession === gameSessionId) {
                 finish(fallbackIdx);
             }
-        }, 25000);
+        }, 18000);
+        onlineState.pendingYkWaiters.set(targetPlayer.index, {
+            targetIndex: targetPlayer.index,
+            fallbackIdx,
+            resolve: finish,
+            timer
+        });
     });
 }
 

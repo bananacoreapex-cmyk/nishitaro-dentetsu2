@@ -2162,8 +2162,8 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
         const timeoutSec = Number(options.timeoutSec) || 0;
         const fallbackIdx = (options.fallbackIdx !== undefined && options.fallbackIdx !== null) ? Number(options.fallbackIdx) : 0;
         const fastReveal = !!options.fastReveal;
+        const revealMs = Number(options.revealMs) || (onlineActive ? 900 : 1100);
 
-        // オンラインで裏タブ中の場合は演出を省略して即結果を返す
         if (onlineActive && typeof document !== 'undefined' && document.hidden) {
             const pickIdx = isAuto ? autoPickIdx : fallbackIdx;
             if (!isAuto && onPick) onPick(pickIdx);
@@ -2175,7 +2175,8 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
         if (!modal) {
             modal = document.createElement('div');
             modal.id = 'yk-fate-modal';
-            modal.className = 'hidden fixed inset-0 z-[370] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md';
+            // 3Dキャンバス上の合成負荷を抑えるため backdrop-blur を外す
+            modal.className = 'hidden fixed inset-0 z-[370] flex items-center justify-center p-4 bg-slate-950/90';
             document.body.appendChild(modal);
         }
 
@@ -2185,7 +2186,7 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
             : 'カードをタップして運命を決めろ！';
 
         modal.innerHTML = `
-            <div id="yk-fate-card" class="w-full max-w-xl bg-slate-900 border-4 border-purple-500 rounded-3xl p-5 sm:p-6 shadow-[0_0_60px_rgba(168,85,247,0.65)] text-center space-y-4">
+            <div id="yk-fate-card" class="w-full max-w-xl bg-slate-900 border-4 border-purple-500 rounded-3xl p-5 sm:p-6 shadow-2xl text-center space-y-4">
                 <div class="inline-block px-3.5 py-1 rounded-full bg-purple-600 text-white font-cyber font-black text-xs tracking-widest">FATE 3-CARD DRAW</div>
                 <div>
                     <h3 class="text-xl sm:text-2xl font-black text-white">🃏 ${targetPlayer.isCpu ? '🤖' : '👤'} ${targetPlayer.name} の運命の3択！</h3>
@@ -2207,11 +2208,13 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
         const cardBtns = [];
         let resolved = false;
         let countdownTimer = null;
+        let autoTimer = null;
 
         const revealChoice = async (pickedIdx) => {
             if (resolved) return;
             resolved = true;
             if (countdownTimer) clearInterval(countdownTimer);
+            if (autoTimer) clearTimeout(autoTimer);
 
             if (!isAuto && onPick) onPick(pickedIdx);
 
@@ -2221,11 +2224,11 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
                 const isAvoid = (deck[idx] === 'avoid');
                 const isPicked = (idx === pickedIdx);
 
-                btn.className = `rounded-2xl border-[3px] p-3 sm:p-4 flex flex-col items-center justify-center gap-1.5 min-h-[132px] sm:min-h-[152px] transition-all duration-300 ${
+                btn.className = `rounded-2xl border-[3px] p-3 sm:p-4 flex flex-col items-center justify-center gap-1.5 min-h-[132px] sm:min-h-[152px] transition-transform duration-200 ${
                     isAvoid
                         ? 'bg-emerald-950/90 border-emerald-400 text-emerald-200'
                         : 'bg-rose-950/90 border-rose-500 text-rose-200'
-                } ${isPicked ? 'scale-105 shadow-[0_0_28px_rgba(255,255,255,0.65)] ring-4 ring-amber-300' : 'opacity-65 scale-95'}`;
+                } ${isPicked ? 'scale-105 ring-4 ring-amber-300' : 'opacity-65 scale-95'}`;
 
                 btn.innerHTML = `
                     <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isPicked ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-300'}">${isPicked ? '選択!' : `カード${idx + 1}`}</span>
@@ -2236,7 +2239,7 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
 
             if (avoided) {
                 sfx.fanfare();
-                if (typeof spawnConfettiBurst === 'function') spawnConfettiBurst(targetPlayer.pos, 70);
+                if (typeof spawnConfettiBurst === 'function') spawnConfettiBurst(targetPlayer.pos, 50);
                 if (statusEl) {
                     statusEl.className = 'text-base sm:text-xl font-black text-emerald-300 min-h-[1.75rem]';
                     statusEl.textContent = `✨ 奇跡の回避成功！！ ${targetPlayer.name} は無傷で乗り切った！`;
@@ -2249,7 +2252,7 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
                 }
             }
 
-            await sleep(onlineActive ? 1500 : 1850);
+            await sleep(revealMs);
             modal.classList.add('hidden');
             if (sessionId !== null && sessionId !== gameSessionId) {
                 resolve(null);
@@ -2262,7 +2265,7 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.disabled = isAuto;
-            btn.className = 'game-btn rounded-2xl border-2 border-purple-400/80 bg-gradient-to-b from-slate-800 to-purple-950/90 hover:border-amber-300 hover:scale-105 p-3 sm:p-4 flex flex-col items-center justify-center gap-2 min-h-[132px] sm:min-h-[152px] transition-all shadow-lg';
+            btn.className = 'game-btn rounded-2xl border-2 border-purple-400/80 bg-gradient-to-b from-slate-800 to-purple-950/90 hover:border-amber-300 hover:scale-105 p-3 sm:p-4 flex flex-col items-center justify-center gap-2 min-h-[132px] sm:min-h-[152px] transition-transform shadow-lg';
             btn.innerHTML = `
                 <span class="text-[11px] font-cyber font-black text-purple-300">CARD ${i + 1}</span>
                 <span class="text-4xl sm:text-5xl">🎴</span>
@@ -2280,7 +2283,7 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
         modal.classList.remove('hidden');
 
         if (isAuto) {
-            setTimeout(() => {
+            autoTimer = setTimeout(() => {
                 if (sessionId !== null && sessionId !== gameSessionId) {
                     modal.classList.add('hidden');
                     resolve(null);
@@ -2288,7 +2291,7 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
                 }
                 sfx.click();
                 revealChoice(autoPickIdx);
-            }, fastReveal ? 300 : 950);
+            }, fastReveal ? 0 : 400);
         } else if (timeoutSec > 0) {
             let remain = timeoutSec;
             if (statusEl) statusEl.textContent = `${basePrompt}（自動選択まで ${remain}秒）`;
@@ -2306,4 +2309,51 @@ function openYkFateCardModal(targetPlayer, actorName, deck, autoPickIdx = null, 
             }, 1000);
         }
     });
+}
+
+// オンライン時：全員の倉田カード判定結果を一括表示してテンポを統一するモーダル
+async function showYkResultSummaryModal(actorName, results, sessionId = null) {
+    if (!Array.isArray(results) || results.length === 0) return;
+    if (typeof isOnlineMode === 'function' && isOnlineMode() && typeof document !== 'undefined' && document.hidden) {
+        return;
+    }
+
+    let modal = document.getElementById('yk-fate-modal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'yk-fate-modal';
+        modal.className = 'hidden fixed inset-0 z-[370] flex items-center justify-center p-4 bg-slate-950/90';
+        document.body.appendChild(modal);
+    }
+
+    const rowsHtml = results.map(r => {
+        const col = KART_COLORS.find(c => c.id === r.player.colorId) || KART_COLORS[0];
+        let badge = '';
+        if (r.status === 'noah') {
+            badge = `<span class="px-2.5 py-1 rounded-lg bg-sky-500/25 border border-sky-300/70 text-sky-200 text-xs font-black">⛵ NoaH防御</span>`;
+        } else if (r.status === 'avoid') {
+            badge = `<span class="px-2.5 py-1 rounded-lg bg-emerald-500/25 border border-emerald-400 text-emerald-200 text-xs font-black">🛡️ 回避成功!!</span>`;
+        } else {
+            badge = `<span class="px-2.5 py-1 rounded-lg bg-rose-600/35 border border-rose-400 text-rose-200 text-xs font-black">💀 全没収…</span>`;
+        }
+        return `
+            <div class="bg-slate-800/95 border border-slate-700 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2" style="border-left:5px solid ${col.hex}">
+                <span class="font-black text-sm text-white truncate">${r.player.isCpu ? '🤖' : '👤'} ${r.player.name}</span>
+                ${badge}
+            </div>
+        `;
+    }).join('');
+
+    modal.innerHTML = `
+        <div class="w-full max-w-md bg-slate-900 border-4 border-purple-500 rounded-3xl p-5 shadow-2xl text-center space-y-3">
+            <div class="inline-block px-3.5 py-1 rounded-full bg-purple-600 text-white font-cyber font-black text-xs tracking-widest">FATE RESULT</div>
+            <h3 class="text-lg sm:text-xl font-black text-white">🃏 ${actorName}の倉田カード 判定結果</h3>
+            <div class="space-y-2 text-left">${rowsHtml}</div>
+        </div>
+    `;
+
+    modal.classList.remove('hidden');
+    await sleep(1600);
+    modal.classList.add('hidden');
+    if (sessionId !== null && sessionId !== gameSessionId) return;
 }
